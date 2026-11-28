@@ -72,8 +72,10 @@ func ConfigureTracing(ctx context.Context, defaultService string) (func(context.
 	case ProviderOTel:
 		shutdown, err := Configure(ctx, defaultService)
 		if err != nil {
+			recordConfiguredTracingState(ProviderNone, defaultService)
 			return nil, ProviderNone, err
 		}
+		recordConfiguredTracingState(ProviderOTel, defaultService)
 		return shutdown, ProviderOTel, nil
 	case ProviderDDTrace:
 		opts := []tracer.StartOption{
@@ -92,13 +94,18 @@ func ConfigureTracing(ctx context.Context, defaultService string) (func(context.
 			opts = append(opts, tracer.WithServiceVersion(version))
 		}
 		if err := tracer.Start(opts...); err != nil {
+			recordConfiguredTracingState(ProviderNone, defaultService)
 			return nil, ProviderNone, err
 		}
+		recordConfiguredTracingState(ProviderDDTrace, DDTraceServiceName(defaultService))
 		return func(context.Context) error {
 			tracer.Stop()
+			ddTracerStarted.Store(false)
+			recordConfiguredTracingState(ProviderNone, defaultService)
 			return nil
 		}, ProviderDDTrace, nil
 	default:
+		recordConfiguredTracingState(ProviderNone, DDTraceServiceName(defaultService))
 		return func(context.Context) error { return nil }, ProviderNone, nil
 	}
 }
@@ -139,14 +146,35 @@ func OpenPostgres(dsn string) (*sql.DB, error) {
 	}
 }
 
-// GinMiddleware returns Gin middleware for the active tracing provider.
+// GinMiddleware returns Gin middleware gated by the live tracing toggle (Option C)
+// and serves the internal-token-protected /internal/debug/tracing control endpoint.
 func GinMiddleware(provider, defaultService string) gin.HandlerFunc {
-	switch provider {
-	case ProviderOTel:
-		return otelgin.Middleware(defaultService)
-	case ProviderDDTrace:
-		return gintrace.Middleware(DDTraceServiceName(defaultService))
-	default:
-		return func(c *gin.Context) { c.Next() }
+	otelMW := otelgin.Middleware(defaultService)
+	ddMW := gintrace.Middleware(DDTraceServiceName(defaultService))
+	debugH := DebugTracingHandler(defaultService, "")
+	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/internal/debug/tracing" {
+			debugH.ServeHTTP(c.Writer, c.Request)
+			c.Abort()
+			return
+		}
+		if !IsTracingEnabled() {
+			c.Next()
+			return
+		}
+		runtimeTracingMu.Lock()
+		active := runtimeActiveProvider
+		runtimeTracingMu.Unlock()
+		if active == ProviderNone {
+			active = provider
+		}
+		switch active {
+		case ProviderOTel:
+			otelMW(c)
+		case ProviderDDTrace:
+			ddMW(c)
+		default:
+			c.Next()
+		}
 	}
 }
