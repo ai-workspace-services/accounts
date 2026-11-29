@@ -5,9 +5,12 @@ package observability
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -82,6 +85,31 @@ func OpenPostgres(dsn string) (*sql.DB, error) {
 }
 
 // GinMiddleware returns a pass-through middleware when compiled with -tags no_apm.
-func GinMiddleware(string, string) gin.HandlerFunc {
-	return func(c *gin.Context) { c.Next() }
+func GinMiddleware(_ string, defaultService string) gin.HandlerFunc {
+	debugH := DebugTracingHandler(defaultService, "")
+	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/internal/debug/tracing" {
+			debugH.ServeHTTP(c.Writer, c.Request)
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+func IsTracingEnabled() bool { return false }
+
+func DebugTracingHandler(defaultService, _ string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"service":        DDTraceServiceName(defaultService),
+			"provider":       ProviderNone,
+			"enabled":        false,
+			"defaultEnabled": false,
+			"compiledOut":    true,
+			"timestamp":      time.Now().UTC().Format(time.RFC3339),
+		})
+	})
 }
