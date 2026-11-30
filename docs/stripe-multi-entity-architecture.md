@@ -123,3 +123,69 @@ ACCOUNTS_BASE_URL=https://accounts.svc.plus \
 ### 场景 B：将新增默认收款从 HK 平迁到 US
 1. 确保 `us` 主体已按场景 A 启用且已有老客户留在 `hk`（老客户续费/取消/Portal/退款会自动按 `subscriptions.meta.stripe_profile == "hk"` 继续路由到 HK）。
 2. 将新增套餐的 `stripeProfile`（或 `STRIPE_DEFAULT_PROFILE`）切换为 `us` 即可，已有在网 HK 订阅不受任何影响。
+
+---
+
+## 6. US Stripe 接入配置详细向导（HK 收款 Plus + US 收款 Pro/Custom）
+
+启用 US Stripe（同时保持 HK 在线收款 Plus、US 收款 Pro/Custom）需要依次完成以下 4 部分配置，并严格遵守第 5 点的切流顺序：
+
+### 6.1 US Stripe Dashboard（Stripe 后台）
+
+在 US 主体 Stripe Live 账户中准备并记录以下信息：
+
+1. **API Secret Key**：`sk_live_...`（或受限 Key `rk_live_...`，需具备 Checkout / Subscriptions / Invoices / Customers / Billing Portal / Prices 权限）。
+2. **Account ID**：`acct_...`（US 主体的 Stripe Account ID）。
+3. **Webhook Endpoint**：
+   - URL：`https://accounts.svc.plus/api/billing/stripe/webhook/us`
+   - 监听事件：至少包含 `checkout.session.completed`、`customer.subscription.created`、`customer.subscription.updated`、`customer.subscription.deleted`、`invoice.paid`、`invoice.payment_failed`、`charge.refunded`、`charge.dispute.created`。
+   - 记录生成的 **Signing secret**：`whsec_...`。
+4. **Customer Portal Configuration**：
+   - 在 Billing → Customer Portal 配置好自助账单 / 支付方式管理后，记录 Configuration ID：`bpc_...`。
+5. **Product & Prices（商品与价格）**：
+   - 在 US Stripe 中创建或同步 `PRO-*` / `CUSTOM-*` 对应的 Price（获得 `price_...`），也可直接通过第 6.4 节中的 `scripts/stripe-sync-catalog.sh` 自动创建并打上 `FIN-US-PRO-EDGE` 标签。
+
+### 6.2 Vault 凭据与权限（`https://vault.svc.plus`）
+
+1. **写入 HK 与 US 凭据**：
+   - 写入 HK 路径 `kv/prod/payments/stripe/hk`（同步现有 `kv/prod/accounts/runtime` 的 HK Live 凭据）与 US 路径 `kv/prod/payments/stripe/us`，两条路径均需包含以下 7 个字段：
+     - `account_id`（如 `acct_...`）
+     - `merchant_entity`（如 `US Entity Inc` / `HK Entity Ltd`）
+     - `mode`（`live`）
+     - `secret_key`（`sk_live_...`）
+     - `webhook_secret`（`whsec_...`）
+     - `portal_configuration_id`（`bpc_...`）
+     - `frontend_url`（`https://console.svc.plus`）
+2. **Vault 读取策略放行**：
+   - 为 `prod-k3s-v6-web-saas-secrets-reader`（对应 `gitops/operations/workload-identities/prod-k3s-v6/web-saas-secrets-reader.yaml`）的 Vault Policy 追加 `kv/data/prod/payments/stripe/*` 只读权限。
+
+### 6.3 GitOps / K3s（ExternalSecret 与 `accounts` 挂载）
+
+1. 参考模板 `gitops/services/prod-k3s-v6/web-saas-prod/vault-secrets.stripe-multi-entity.example.yaml`，在 `gitops/services/prod-k3s-v6/web-saas-prod/vault-secrets.yaml` 中新增 `ExternalSecret/accounts-stripe-profiles`，将 `hk` 与 `us` 凭据渲染为 `stripe-profiles.json`。
+2. 在 `gitops/services/prod-k3s-v6/web-saas-prod/helmrelease.yaml` 中将 Secret `accounts-stripe-profiles` 挂载到 `web-saas-accounts` 容器（如 `/var/run/accounts-stripe-profiles`），并设置环境变量：
+   - `STRIPE_PROFILES_FILE=/var/run/accounts-stripe-profiles/stripe-profiles.json`
+   - `STRIPE_DEFAULT_PROFILE=hk`（未指定主体或兜底路由继续走 HK）
+
+> 以上均就绪后，`POST https://accounts.svc.plus/api/billing/stripe/webhook/us` 会从 `503` 变为 `401`（等待 Stripe 签名校验），`GET /api/auth/admin/billing/stripe-profiles` 也会同时返回 `hk` 和 `us` 两个 `enabled: true` 主体。
+
+### 6.4 同步 US Price 并切换套餐路由（最后一跳）
+
+在 `accounts` 容器已加载 `us` 主体后，执行以下任一方式将 `PRO-*` / `CUSTOM-*` 指向 US：
+
+- **方式 A（脚本自动同步 + 写入目录）**：
+  ```bash
+  STRIPE_SECRET_KEY=sk_live_us_... \
+  STRIPE_WEBHOOK_URL=https://accounts.svc.plus/api/billing/stripe/webhook/us \
+  STRIPE_WEBHOOK_SECRET=whsec_us_... \
+  ACCOUNTS_ADMIN_TOKEN=... \
+  ACCOUNTS_BASE_URL=https://accounts.svc.plus \
+    scripts/stripe-sync-catalog.sh --env prod --stripe-profile us --domain-base svc.plus --write-catalog
+  ```
+- **方式 B（Ops 后台可视化切换）**：进入 `https://console.svc.plus` → 运营台 → 套餐目录：
+  1. 对 `Plus` 套餐点击 **「套用 HK · Plus（JP/PH）」**（确保标签 `FIN-HK-PLUS-APAC`）。
+  2. 对 `Pro` / `Custom` 套餐填入 US Stripe 的 `Stripe Price ID`（`price_...`），点击 **「套用 US · Pro+（美国边缘节点）」**（自动填入 `us`、`us_edge_pro`、`FIN-US-PRO-EDGE`、`US`）并保存。
+
+### 6.5 切流前安全红线
+
+> [!WARNING]
+> 在第 6.2 与 6.3 步（Vault + ESO）生效前，**不要**提前把线上数据库中的 `PRO-*` / `CUSTOM-*` 套餐的 `stripeProfile` 改为 `us`，否则用户购买 Pro 时会因为 `us` 客户端未初始化而无法创建 Checkout。
