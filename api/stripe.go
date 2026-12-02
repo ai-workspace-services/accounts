@@ -1089,8 +1089,8 @@ func (h *handler) stripePortal(c *gin.Context) {
 			return
 		}
 		client, _ = h.stripeClientForProfile(requestedProfile)
-	} else if active, err := h.currentPurchaseSubscription(c.Request.Context(), user.ID); err == nil && active != nil {
-		client, _ = h.stripeClientForSubscription(active)
+	} else if active, err := h.activeOrCancelingStripeSubscription(c.Request.Context(), user.ID); err == nil && active != nil {
+		client, _ = h.stripeClientForSubscriptionContext(c.Request.Context(), active)
 		customerID = strings.TrimSpace(subscriptionMetaString(active.Meta, "customer_id"))
 	} else {
 		client, _ = h.stripeClientForProfile("")
@@ -1321,6 +1321,11 @@ func (h *handler) handleStripeEventWithClient(ctx context.Context, client *strip
 		if err := h.upsertStripeSubscriptionWithClient(ctx, client, resolvedProfile, &subscription, customerIDFromAny(subscription.Customer)); err != nil {
 			return err
 		}
+		if !subscription.CancelAtPeriodEnd && (strings.EqualFold(subscription.Status, "active") || strings.EqualFold(subscription.Status, "trialing")) {
+			if userID := strings.TrimSpace(subscription.Metadata["user_id"]); userID != "" {
+				h.clearPendingCancelIfNoCancelingSub(ctx, userID)
+			}
+		}
 		if err := h.syncSubscriptionEntitlementsWithClient(ctx, client, &subscription, event.Type == "customer.subscription.created"); err != nil {
 			return err
 		}
@@ -1339,6 +1344,7 @@ func (h *handler) handleStripeEventWithClient(ctx context.Context, client *strip
 			return err
 		}
 		if userID := strings.TrimSpace(subscription.Metadata["user_id"]); userID != "" {
+			h.clearPendingCancelIfNoCancelingSub(ctx, userID)
 			if user, err := h.store.GetUserByID(ctx, userID); err == nil {
 				if err := h.reconcileSubscriptionAccessAt(ctx, user, time.Now().UTC()); err != nil {
 					return err

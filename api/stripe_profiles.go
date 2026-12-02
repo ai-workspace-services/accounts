@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -232,8 +234,93 @@ func (h *handler) subscriptionStripeProfile(sub *store.Subscription) string {
 	return h.defaultStripeProfile()
 }
 
+func (h *handler) subscriptionStripeProfileForContext(ctx context.Context, sub *store.Subscription) string {
+	if sub != nil {
+		if raw := strings.TrimSpace(subscriptionMetaString(sub.Meta, "stripe_profile")); validStripeProfile(raw) {
+			return normalizeStripeProfile(raw)
+		}
+		if h != nil && h.store != nil && strings.TrimSpace(sub.PlanID) != "" {
+			if plan, err := h.store.GetBillingPlan(ctx, sub.PlanID); err == nil && plan != nil {
+				return h.planStripeProfile(plan)
+			}
+		}
+	}
+	return h.defaultStripeProfile()
+}
+
 func (h *handler) stripeClientForSubscription(sub *store.Subscription) (*stripeClient, string) {
 	return h.stripeClientForProfile(h.subscriptionStripeProfile(sub))
+}
+
+func (h *handler) stripeClientForSubscriptionContext(ctx context.Context, sub *store.Subscription) (*stripeClient, string) {
+	return h.stripeClientForProfile(h.subscriptionStripeProfileForContext(ctx, sub))
+}
+
+func stripeSubscriptionOwnedByLocal(remote *stripeSubscription, sub *store.Subscription) bool {
+	if remote == nil || sub == nil || strings.TrimSpace(remote.ID) == "" || remote.ID != sub.ExternalID {
+		return false
+	}
+	if remoteUserID := strings.TrimSpace(remote.Metadata["user_id"]); remoteUserID != "" {
+		return remoteUserID == sub.UserID
+	}
+	// Legacy or imported subscriptions may not carry metadata.user_id on Stripe;
+	// accept ownership only when the Stripe customer ID matches the local record.
+	localCustomerID := strings.TrimSpace(subscriptionMetaString(sub.Meta, "customer_id"))
+	remoteCustomerID := strings.TrimSpace(customerIDFromAny(remote.Customer))
+	return localCustomerID != "" && remoteCustomerID != "" && localCustomerID == remoteCustomerID
+}
+
+func isStripeNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "resource_missing") || strings.Contains(msg, "no such subscription")
+}
+
+// fetchStripeSubscriptionForLocal fetches a local subscription from its resolved
+// Stripe profile, and if Stripe reports resource_missing across a multi-entity
+// setup (e.g. HK/US cutover before stripe_profile was persisted), safely probes
+// other enabled profiles and accepts only an ownership-verified match.
+func (h *handler) fetchStripeSubscriptionForLocal(ctx context.Context, sub *store.Subscription) (*stripeSubscription, *stripeClient, string, error) {
+	primaryClient, primaryProfile := h.stripeClientForSubscriptionContext(ctx, sub)
+	var firstErr error
+	if primaryClient != nil && primaryClient.enabled() {
+		remote, err := primaryClient.fetchSubscription(ctx, sub.ExternalID)
+		if err == nil {
+			return remote, primaryClient, primaryProfile, nil
+		}
+		firstErr = err
+		if !isStripeNotFoundError(err) {
+			return nil, primaryClient, primaryProfile, err
+		}
+	}
+
+	if len(h.stripeProfiles) > 0 {
+		names := make([]string, 0, len(h.stripeProfiles))
+		for name := range h.stripeProfiles {
+			if name == primaryProfile {
+				continue
+			}
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			client, resolved := h.stripeClientForProfile(name)
+			if client == nil || !client.enabled() {
+				continue
+			}
+			remote, err := client.fetchSubscription(ctx, sub.ExternalID)
+			if err == nil && stripeSubscriptionOwnedByLocal(remote, sub) {
+				return remote, client, resolved, nil
+			}
+		}
+	}
+
+	if firstErr != nil {
+		return nil, primaryClient, primaryProfile, firstErr
+	}
+	return nil, nil, primaryProfile, errors.New("stripe is not configured")
 }
 
 func (h *handler) webhookEventStorageKey(profile, eventID string) string {

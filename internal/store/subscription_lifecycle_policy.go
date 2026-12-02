@@ -48,6 +48,10 @@ func CheckSubscriptionAction(s SubscriptionLifecycle, action string, now time.Ti
 		if s.PendingPlanID != "" {
 			return ErrSubscriptionChangePending
 		}
+	case "resume":
+		if s.RefundReviewPending {
+			return ErrSubscriptionChangePending
+		}
 	case "cancel", "refund_execute":
 	default:
 		return ErrSubscriptionStateConflict

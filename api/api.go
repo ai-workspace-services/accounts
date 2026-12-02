@@ -640,6 +640,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.GET("/subscriptions", h.listSubscriptions)
 	authProtected.POST("/subscriptions", h.upsertSubscription)
 	authProtected.POST("/subscriptions/cancel", h.cancelSubscription)
+	authProtected.POST("/subscriptions/resume", h.resumeSubscription)
 	authProtected.POST("/subscriptions/refund", h.refundSubscription)
 	authProtected.GET("/subscriptions/refund", h.subscriptionRefundStatus)
 	authProtected.POST("/stripe/checkout", h.stripeCheckout)
@@ -3313,12 +3314,17 @@ func (h *handler) cancelSubscription(c *gin.Context) {
 	}
 	now := time.Now().UTC()
 	if strings.EqualFold(strings.TrimSpace(sub.Provider), "stripe") && strings.EqualFold(strings.TrimSpace(sub.Kind), "subscription") {
-		stripeClient, _ := h.stripeClientForSubscription(sub)
+		stripeClient, _ := h.stripeClientForSubscriptionContext(c.Request.Context(), sub)
 		if stripeClient == nil || !stripeClient.enabled() {
 			respondError(c, http.StatusServiceUnavailable, "stripe_not_configured", "stripe is not configured")
 			return
 		}
 		if err := h.cancelStripeSubscription(c.Request.Context(), sub); err != nil {
+			slog.Warn("failed to cancel stripe subscription", "userID", user.ID, "externalID", sub.ExternalID, "err", err)
+			if errors.Is(err, store.ErrFinanceOperationInProgress) {
+				respondError(c, http.StatusConflict, "subscription_operation_pending", "another subscription operation is in progress; please retry shortly")
+				return
+			}
 			respondError(c, http.StatusBadGateway, "stripe_cancel_failed", "failed to schedule cancellation at period end")
 			return
 		}
@@ -3328,6 +3334,78 @@ func (h *handler) cancelSubscription(c *gin.Context) {
 			respondError(c, http.StatusInternalServerError, "subscription_cancel_failed", "failed to update subscription")
 			return
 		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
+}
+
+func (h *handler) resumeSubscription(c *gin.Context) {
+	user, ok := h.requireAuthenticatedUser(c)
+	if !ok {
+		return
+	}
+	if h.isReadOnlyAccount(user) {
+		respondError(c, http.StatusForbidden, "read_only_account", "demo account is read-only")
+		return
+	}
+	if !user.MFAEnabled {
+		respondError(c, http.StatusForbidden, "mfa_required", "multi-factor authentication is required before changing a subscription")
+		return
+	}
+
+	var req subscriptionCancelRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
+		return
+	}
+
+	externalID := strings.TrimSpace(req.ExternalID)
+	if externalID == "" {
+		respondError(c, http.StatusBadRequest, "external_id_required", "externalId is required")
+		return
+	}
+
+	subscriptions, err := h.store.ListSubscriptionsByUser(c.Request.Context(), user.ID)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "subscriptions_unavailable", "failed to load subscriptions")
+		return
+	}
+	var sub *store.Subscription
+	for i := range subscriptions {
+		if strings.TrimSpace(subscriptions[i].ExternalID) == externalID {
+			sub = &subscriptions[i]
+			break
+		}
+	}
+	if sub == nil {
+		respondError(c, http.StatusNotFound, "subscription_not_found", "subscription not found")
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(sub.Provider), "stripe") || !strings.EqualFold(strings.TrimSpace(sub.Kind), "subscription") {
+		respondError(c, http.StatusConflict, "subscription_not_resumable", "only Stripe subscriptions can be resumed")
+		return
+	}
+
+	stripeClient, _ := h.stripeClientForSubscriptionContext(c.Request.Context(), sub)
+	if stripeClient == nil || !stripeClient.enabled() {
+		respondError(c, http.StatusServiceUnavailable, "stripe_not_configured", "stripe is not configured")
+		return
+	}
+	if err := h.resumeStripeSubscription(c.Request.Context(), sub); err != nil {
+		slog.Warn("failed to resume stripe subscription", "userID", user.ID, "externalID", sub.ExternalID, "err", err)
+		switch {
+		case errors.Is(err, errSubscriptionAlreadyEnded):
+			respondError(c, http.StatusConflict, "subscription_already_ended", "subscription has already ended; choose a plan to start a new subscription")
+		case errors.Is(err, errSubscriptionRefundReviewPending), errors.Is(err, store.ErrSubscriptionChangePending):
+			respondError(c, http.StatusConflict, "refund_review_pending", "cannot resume subscription while a refund review is pending")
+		case errors.Is(err, store.ErrFinanceOperationInProgress):
+			respondError(c, http.StatusConflict, "subscription_operation_pending", "another subscription operation is in progress; please retry shortly")
+		case errors.Is(err, errSubscriptionNotResumable):
+			respondError(c, http.StatusConflict, "subscription_not_resumable", "subscription cannot be resumed in its current state")
+		default:
+			respondError(c, http.StatusBadGateway, "stripe_resume_failed", "failed to resume subscription renewal")
+		}
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})

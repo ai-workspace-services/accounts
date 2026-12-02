@@ -851,6 +851,7 @@ type Store interface {
 	CheckpointFinanceOperation(ctx context.Context, operationID string, expectedAttempt int, response json.RawMessage) error
 	FinishFinanceOperation(ctx context.Context, operationID, status, providerOperationID string, response json.RawMessage, operationErr error, nextAttemptAt *time.Time, expectedAttempt ...int) error
 	GetFinanceOperation(ctx context.Context, idempotencyKey string) (*FinanceOperation, error)
+	GetFinanceOperationByID(ctx context.Context, id string) (*FinanceOperation, error)
 	ListFinanceOperationsForReconciliation(ctx context.Context, limit int) ([]FinanceOperation, error)
 	ListFinanceOperationEvents(ctx context.Context, operationID string) ([]FinanceOperationEvent, error)
 	// Subscription purchases reserve one durable slot per account until provider
@@ -860,6 +861,7 @@ type Store interface {
 	CreateSubscriptionRefundReview(ctx context.Context, operation *FinanceOperation, expectedVersion int64) error
 	ReserveSubscriptionAction(ctx context.Context, userID, key, action string, request json.RawMessage) (*FinanceOperation, error)
 	FinishSubscriptionAction(ctx context.Context, userID, operationID, providerID string, response json.RawMessage, confirmed bool, pendingPlan string, effectiveAt *time.Time) error
+	ClearPendingSubscriptionChange(ctx context.Context, userID string) error
 	PendingSubscriptionPurchase(ctx context.Context, userID string) (*FinanceOperation, error)
 	UpgradeSubscriptionQuota(ctx context.Context, userID string, previous, target int64, start, end time.Time) error
 	ActivateSubscriptionQuota(ctx context.Context, userID string, previous, target int64, start, end time.Time) error

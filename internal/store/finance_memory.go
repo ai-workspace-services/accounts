@@ -548,6 +548,18 @@ func (s *memoryStore) GetFinanceOperation(ctx context.Context, idempotencyKey st
 	return &copy, nil
 }
 
+func (s *memoryStore) GetFinanceOperationByID(ctx context.Context, id string) (*FinanceOperation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	op, ok := s.financeOperations[strings.TrimSpace(id)]
+	if !ok || op == nil {
+		return nil, ErrFinanceRecordNotFound
+	}
+	copy := *op
+	copy.Request, copy.Response = financeJSON(copy.Request), financeJSON(copy.Response)
+	return &copy, nil
+}
+
 func (s *memoryStore) ListFinanceOperationsForReconciliation(ctx context.Context, limit int) ([]FinanceOperation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

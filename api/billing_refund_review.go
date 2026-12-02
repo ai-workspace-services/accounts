@@ -79,7 +79,8 @@ func (h *handler) refundSubscription(c *gin.Context) {
 		respondError(c, 404, "subscription_not_found", "Subscription not found")
 		return
 	}
-	intent := refundReviewRequest{AccountID: user.ID, SubscriptionID: owned.ID, ExternalID: owned.ExternalID, StripeProfile: h.subscriptionStripeProfile(owned), RequestedAt: time.Now().UTC(), Payments: []refundReviewPayment{}}
+	h.reconcilePendingLifecycleOperation(ctx, user.ID)
+	intent := refundReviewRequest{AccountID: user.ID, SubscriptionID: owned.ID, ExternalID: owned.ExternalID, StripeProfile: h.subscriptionStripeProfileForContext(ctx, owned), RequestedAt: time.Now().UTC(), Payments: []refundReviewPayment{}}
 	lifecycle, err := h.store.GetSubscriptionLifecycle(ctx, user.ID)
 	if err != nil || lifecycle.OperationID != "" {
 		respondError(c, 409, "subscription_operation_pending", "Wait for the current subscription operation")
