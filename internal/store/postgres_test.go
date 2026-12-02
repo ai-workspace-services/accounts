@@ -230,9 +230,6 @@ func TestPostgresDeleteUserRollsBackWhenAuditInsertFails(t *testing.T) {
 	mock.ExpectQuery(`(?s)SELECT e\.transition_id::text.*e\.request_id = \$2`).
 		WithArgs(userID, "request-1", AuditActionUserArchive).
 		WillReturnRows(sqlmock.NewRows([]string{"transition_id", "actor_ref", "reason", "metadata", "audit_uuid", "audit_actor", "audit_details", "created_at"}))
-	mock.ExpectQuery(`(?s)SELECT EXISTS\s+\(\s+SELECT 1 FROM public\.subscriptions`).
-		WithArgs(userID).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(`(?s)UPDATE public\.users\s+SET active = FALSE`).
 		WithArgs(sqlmock.AnyArg(), actorID, "retention request", sqlmock.AnyArg(), userID).
 		WillReturnResult(sqlmock.NewResult(0, 1))

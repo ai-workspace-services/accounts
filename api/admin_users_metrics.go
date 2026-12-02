@@ -233,6 +233,7 @@ func registerAdminRoutes(group *gin.RouterGroup, h *handler) {
 	admin.POST("/users/:userId/pause", h.pauseUser)
 	admin.POST("/users/:userId/resume", h.resumeUser)
 	admin.POST("/users/:userId/activate", h.activateUser)
+	admin.POST("/users/:userId/reactivate", h.activateUser)
 	admin.POST("/users/:userId/deactivate", h.deactivateUser)
 	admin.DELETE("/users/:userId", h.deleteUser)
 	admin.POST("/users/:userId/renew-uuid", h.renewProxyUUID)

@@ -124,7 +124,7 @@ func TestAdminDeleteUserConcurrentReplayReturnsOneArchive(t *testing.T) {
 	}
 }
 
-func TestAdminDeleteUserRequiresReasonAndProtectsAdministrators(t *testing.T) {
+func TestAdminDeleteUserRequiresReasonAndProtectsOnlyRoot(t *testing.T) {
 	t.Run("reason required", func(t *testing.T) {
 		h := newActiveHarness(t)
 		req := httptest.NewRequest(http.MethodDelete, "/api/auth/admin/users/"+h.target.ID, nil)
@@ -140,39 +140,47 @@ func TestAdminDeleteUserRequiresReasonAndProtectsAdministrators(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct {
-		name       string
-		selectUser func(*activeHarness) *store.User
-	}{
-		{name: "root", selectUser: func(h *activeHarness) *store.User { return h.root }},
-		{name: "legacy admin", selectUser: func(h *activeHarness) *store.User { return h.target }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newActiveHarness(t)
-			target := tc.selectUser(h)
-			if tc.name == "legacy admin" {
-				target.Role = store.RoleAdmin
-				if err := h.store.UpdateUser(context.Background(), target); err != nil {
-					t.Fatalf("promote target to admin: %v", err)
-				}
-			}
-			req := httptest.NewRequest(http.MethodDelete,
-				"/api/auth/admin/users/"+target.ID+"?reason=retention%20check", nil)
-			req.Header.Set("Authorization", "Bearer "+h.adminToken)
-			rec := httptest.NewRecorder()
-			h.router.ServeHTTP(rec, req)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
-			}
-			stored, err := h.store.GetUserByID(context.Background(), target.ID)
-			if err != nil || stored.ArchivedAt != nil {
-				t.Fatalf("protected administrator must remain unarchived: user=%+v err=%v", stored, err)
-			}
-		})
-	}
+	t.Run("root protected", func(t *testing.T) {
+		h := newActiveHarness(t)
+		req := httptest.NewRequest(http.MethodDelete,
+			"/api/auth/admin/users/"+h.root.ID+"?reason=retention%20check", nil)
+		req.Header.Set("Authorization", "Bearer "+h.adminToken)
+		rec := httptest.NewRecorder()
+		h.router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if got := decodeResponse(t, rec).Error; got != "root_protected" {
+			t.Fatalf("expected root_protected, got %q", got)
+		}
+		stored, err := h.store.GetUserByID(context.Background(), h.root.ID)
+		if err != nil || stored.ArchivedAt != nil {
+			t.Fatalf("protected root must remain unarchived: user=%+v err=%v", stored, err)
+		}
+	})
+
+	t.Run("non-root admin can be archived by admin", func(t *testing.T) {
+		h := newActiveHarness(t)
+		h.target.Role = store.RoleAdmin
+		if err := h.store.UpdateUser(context.Background(), h.target); err != nil {
+			t.Fatalf("promote target to admin: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodDelete,
+			"/api/auth/admin/users/"+h.target.ID+"?reason=offboard%20admin", nil)
+		req.Header.Set("Authorization", "Bearer "+h.adminToken)
+		rec := httptest.NewRecorder()
+		h.router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 archiving non-root admin, got %d: %s", rec.Code, rec.Body.String())
+		}
+		stored, err := h.store.GetUserByID(context.Background(), h.target.ID)
+		if err != nil || stored.ArchivedAt == nil || stored.Active {
+			t.Fatalf("expected non-root admin to be archived: user=%+v err=%v", stored, err)
+		}
+	})
 }
 
-func TestAdminDeleteUserProtectsPaidAccounts(t *testing.T) {
+func TestAdminDeleteUserAllowsPaidNonRootAccounts(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		seed func(*testing.T, store.Store, *store.User)
@@ -203,16 +211,64 @@ func TestAdminDeleteUserProtectsPaidAccounts(t *testing.T) {
 			h := newActiveHarness(t)
 			tc.seed(t, h.store, h.target)
 			req := httptest.NewRequest(http.MethodDelete,
-				"/api/auth/admin/users/"+h.target.ID+"?reason=paid%20account", nil)
+				"/api/auth/admin/users/"+h.target.ID+"?reason=paid%20account%20cleanup", nil)
 			req.Header.Set("Authorization", "Bearer "+h.adminToken)
 			rec := httptest.NewRecorder()
 			h.router.ServeHTTP(rec, req)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 archiving paid non-root account, got %d: %s", rec.Code, rec.Body.String())
 			}
 			stored, err := h.store.GetUserByID(context.Background(), h.target.ID)
-			if err != nil || stored.ArchivedAt != nil {
-				t.Fatalf("paid account must remain unarchived: user=%+v err=%v", stored, err)
+			if err != nil || stored.ArchivedAt == nil || stored.Active {
+				t.Fatalf("paid non-root account must be archived: user=%+v err=%v", stored, err)
+			}
+		})
+	}
+}
+
+func TestAdminReactivateArchivedUserRoundTrip(t *testing.T) {
+	for _, endpoint := range []string{"activate", "reactivate"} {
+		t.Run(endpoint, func(t *testing.T) {
+			h := newActiveHarness(t)
+
+			// Archive the target user first.
+			delReq := httptest.NewRequest(http.MethodDelete,
+				"/api/auth/admin/users/"+h.target.ID+"?reason=archive%20before%20reactivate", nil)
+			delReq.Header.Set("Authorization", "Bearer "+h.adminToken)
+			delRec := httptest.NewRecorder()
+			h.router.ServeHTTP(delRec, delReq)
+			if delRec.Code != http.StatusOK {
+				t.Fatalf("expected archive 200, got %d: %s", delRec.Code, delRec.Body.String())
+			}
+
+			// Reactivate via admin endpoint.
+			rec := h.post(t, "/api/auth/admin/users/"+h.target.ID+"/"+endpoint, h.adminToken)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected %s 200 for archived user, got %d: %s", endpoint, rec.Code, rec.Body.String())
+			}
+
+			restored, err := h.store.GetUserByID(context.Background(), h.target.ID)
+			if err != nil {
+				t.Fatalf("reload restored user: %v", err)
+			}
+			if !restored.Active || restored.ArchivedAt != nil {
+				t.Fatalf("expected active non-archived user after %s, got active=%v archivedAt=%v", endpoint, restored.Active, restored.ArchivedAt)
+			}
+
+			// Restored user can log in and resolve session.
+			userToken := loginFor(t, h.router, h.target.Email, h.password)
+			if sessionRec := h.session(t, userToken); sessionRec.Code != http.StatusOK {
+				t.Fatalf("expected restored user session 200, got %d: %s", sessionRec.Code, sessionRec.Body.String())
+			}
+
+			// Can be archived again afterwards.
+			delAgain := httptest.NewRequest(http.MethodDelete,
+				"/api/auth/admin/users/"+h.target.ID+"?reason=archive%20again", nil)
+			delAgain.Header.Set("Authorization", "Bearer "+h.adminToken)
+			delAgainRec := httptest.NewRecorder()
+			h.router.ServeHTTP(delAgainRec, delAgain)
+			if delAgainRec.Code != http.StatusOK {
+				t.Fatalf("expected re-archive 200 after reactivation, got %d: %s", delAgainRec.Code, delAgainRec.Body.String())
 			}
 		})
 	}

@@ -2189,15 +2189,8 @@ func (s *memoryStore) DeleteUser(ctx context.Context, id string, audit *AuditLog
 	if user.ArchivedAt != nil {
 		return ErrUserAlreadyArchived
 	}
-	if IsAdminRole(user.Role) || user.Level == LevelAdmin ||
-		MonthlyQuotaGroup(user) == MonthlyPlusQuotaLimitGroup ||
-		MonthlyQuotaGroup(user) == MonthlyUnlimitedBetaQuotaGroup {
+	if IsRootRole(user.Role) {
 		return ErrUserProtected
-	}
-	for _, subscription := range s.subscriptions[id] {
-		if subscription.Status == "active" || subscription.Status == "trialing" || subscription.Status == "past_due" {
-			return ErrUserProtected
-		}
 	}
 	now := time.Now().UTC()
 	transitionID := uuid.NewString()

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -52,6 +53,69 @@ func TestPostgresActivationRollsBackIfAuditFails(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPostgresActivationReactivatesArchivedAccount(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st := &postgresStore{db: db}
+	archivedAt := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT active, archived_at FROM users WHERE uuid = $1 FOR UPDATE`)).
+		WithArgs("user-id").
+		WillReturnRows(sqlmock.NewRows([]string{"active", "archived_at"}).AddRow(false, archivedAt))
+	mock.ExpectQuery(`(?s)SELECT\s+EXISTS.*last_active_at.*account_lifecycle_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"has_last_active_at", "lifecycle_ready"}).AddRow(true, true))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT account_lifecycle_state FROM public.users WHERE uuid = $1`)).
+		WithArgs("user-id").
+		WillReturnRows(sqlmock.NewRows([]string{"account_lifecycle_state"}).AddRow("archived"))
+	mock.ExpectExec(`(?s)UPDATE public\.users\s+SET active = TRUE,\s+archived_at = NULL,\s+last_active_at = \$1.*account_lifecycle_state = 'active'`).
+		WithArgs(sqlmock.AnyArg(), "actor-id", "administrator reactivation", sqlmock.AnyArg(), "user-id").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)INSERT INTO public\.account_lifecycle_events`).
+		WithArgs(sqlmock.AnyArg(), "user-id", "archived", "actor-id", "administrator reactivation", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO audit_logs").
+		WithArgs(sqlmock.AnyArg(), "account.user.reactivated", "actor-id", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := st.SetUserActiveWithAudit(context.Background(), "user-id", true, "actor-id"); err != nil {
+		t.Fatalf("expected archived account reactivation to succeed, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryActivationReactivatesArchivedAccount(t *testing.T) {
+	st := NewMemoryStore()
+	ctx := context.Background()
+	user := &User{ID: "archived-user-1", Name: "Archived", Email: "archived@example.com", EmailVerified: true, Active: true, Role: RoleUser}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteUser(ctx, user.ID, userArchiveTestAudit(user.ID), "req-1"); err != nil {
+		t.Fatalf("archive user: %v", err)
+	}
+	if err := st.SetUserActiveWithAudit(ctx, user.ID, true, "admin-id"); err != nil {
+		t.Fatalf("reactivate archived user: %v", err)
+	}
+	restored, err := st.GetUserByID(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.Active || restored.ArchivedAt != nil || restored.LastActiveAt == nil {
+		t.Fatalf("expected restored active account with cleared archive state, got %+v", restored)
+	}
+	entries, err := st.ListAuditLogs(ctx, AuditLogFilter{ActionPrefix: "account.user.reactivated"})
+	if err != nil || len(entries) != 1 || entries[0].ActorUUID != "admin-id" {
+		t.Fatalf("expected reactivation audit log, got entries=%v err=%v", entries, err)
 	}
 }
 func TestGroupEditorCannotGrantVerificationBypass(t *testing.T) {
