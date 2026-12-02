@@ -559,6 +559,11 @@ func (c *stripeClient) buildFrontendURL(path string) string {
 
 func (c *stripeClient) checkoutURLs(sourcePath string) (string, string) {
 	cancelPath := strings.TrimSpace(sourcePath)
+	if cancelPath == "/panel/subscription?site=xconnect" {
+		const xconnectOrigin = "https://xconnect.svc.plus"
+		return xconnectOrigin + "/panel?checkout=success&session_id={CHECKOUT_SESSION_ID}",
+			xconnectOrigin + "/panel/subscription?checkout=cancelled"
+	}
 	if cancelPath == "" || !strings.HasPrefix(cancelPath, "/") {
 		cancelPath = "/prices"
 	}
