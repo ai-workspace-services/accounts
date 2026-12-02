@@ -233,6 +233,7 @@ func (h *handler) reconcileSubscriptionAccessAt(ctx context.Context, user *store
 		return nil
 	}
 
+	h.clearPendingCancelIfNoCancelingSub(ctx, user.ID)
 	return h.pauseTrafficOrFallbackWhitelist(ctx, user.ID)
 }
 

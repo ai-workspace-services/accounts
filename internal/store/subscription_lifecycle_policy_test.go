@@ -34,8 +34,16 @@ func TestSubscriptionLifecyclePendingAndUnknown(t *testing.T) {
 	if err := CheckSubscriptionAction(s, "cancel", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckSubscriptionAction(s, "resume", time.Now()); err != nil {
+		t.Fatal("resume should be allowed to undo a pending cancellation:", err)
+	}
+	s.RefundReviewPending = true
+	if !errors.Is(CheckSubscriptionAction(s, "resume", time.Now()), ErrSubscriptionChangePending) {
+		t.Fatal("resume must be blocked while refund review is pending")
+	}
+	s.RefundReviewPending = false
 	s.OperationID = "unknown-provider-outcome"
-	for _, action := range []string{"subscribe", "upgrade", "downgrade", "renewal", "cancel", "refund_execute"} {
+	for _, action := range []string{"subscribe", "upgrade", "downgrade", "renewal", "cancel", "resume", "refund_execute"} {
 		if !errors.Is(CheckSubscriptionAction(s, action, time.Now()), ErrFinanceOperationInProgress) {
 			t.Fatal(action, "bypassed unknown result")
 		}

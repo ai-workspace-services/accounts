@@ -133,7 +133,7 @@ func (s *memoryStore) ReserveSubscriptionAction(_ context.Context, userID, key, 
 		if purchasePending(op, userID) {
 			return nil, ErrFinanceOperationInProgress
 		}
-		if (lifecycleAction(action, request) == "upgrade" || action == "downgrade") && refundReviewPending(op, userID) {
+		if (lifecycleAction(action, request) == "upgrade" || action == "downgrade" || action == "resume") && refundReviewPending(op, userID) {
 			return nil, ErrSubscriptionChangePending
 		}
 	}
@@ -197,7 +197,7 @@ func (s *postgresStore) ReserveSubscriptionAction(ctx context.Context, userID, k
 	if pending {
 		return nil, ErrFinanceOperationInProgress
 	}
-	if lifecycleAction(action, request) == "upgrade" || action == "downgrade" {
+	if lifecycleAction(action, request) == "upgrade" || action == "downgrade" || action == "resume" {
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.finance_operations WHERE operation_type='refund_review' AND target_type='account' AND target_id=$1 AND status NOT IN ('succeeded','failed'))`, userID).Scan(&pending); err != nil {
 			return nil, err
 		}
@@ -237,6 +237,10 @@ func finishLifecycle(v *SubscriptionLifecycle, op *FinanceOperation, confirmed b
 		if op.OperationType == "subscription_downgrade" || op.OperationType == "subscription_cancel" {
 			v.PendingPlanID = pendingPlan
 			v.EffectiveAt = effectiveAt
+		}
+		if op.OperationType == "subscription_resume" {
+			v.PendingPlanID = ""
+			v.EffectiveAt = nil
 		}
 	}
 	v.OperationID = ""
@@ -317,6 +321,52 @@ func (s *postgresStore) FinishSubscriptionAction(ctx context.Context, userID, id
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO public.finance_operation_events(operation_id,attempt,event_type,status,provider_operation_id,payload) VALUES($1,$2,'attempt_finished',$3,NULLIF($4,''),$5::jsonb)`, id, op.AttemptCount, status, providerID, []byte(financeJSON(response))); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *memoryStore) ClearPendingSubscriptionChange(_ context.Context, userID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byID[userID]; !ok {
+		return ErrUserNotFound
+	}
+	v := s.subscriptionLifecycles[userID]
+	if v.OperationID != "" || (v.PendingPlanID == "" && v.EffectiveAt == nil) {
+		return nil
+	}
+	v.AccountID = userID
+	v.PendingPlanID = ""
+	v.EffectiveAt = nil
+	v.Version++
+	if s.subscriptionLifecycles == nil {
+		s.subscriptionLifecycles = make(map[string]SubscriptionLifecycle)
+	}
+	s.subscriptionLifecycles[userID] = v
+	return nil
+}
+
+func (s *postgresStore) ClearPendingSubscriptionChange(ctx context.Context, userID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "subscription-purchase:"+userID); err != nil {
+		return err
+	}
+	v, err := scanLifecycle(tx.QueryRowContext(ctx, `SELECT `+lifecycleColumns+` FROM public.subscription_lifecycle_states WHERE account_uuid=$1 FOR UPDATE`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return tx.Commit()
+	}
+	if err != nil {
+		return err
+	}
+	if v.OperationID != "" || (v.PendingPlanID == "" && v.EffectiveAt == nil) {
+		return tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE public.subscription_lifecycle_states SET pending_plan_id='',effective_at=NULL,version=version+1,updated_at=now() WHERE account_uuid=$1`, userID); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -90,6 +90,36 @@ func TestSubscriptionActionSharedGateAndCooldown(t *testing.T) {
 	if _, err = st.ReserveSubscriptionAction(ctx, u.ID, "new-sub", "subscribe", nil); !errors.Is(err, ErrSubscriptionChangePending) {
 		t.Fatal("pending cancellation allowed repurchase", err)
 	}
+	// Resuming clears pending cancellation without resetting or consuming cooldown.
+	resume, err := st.ReserveSubscriptionAction(ctx, u.ID, "resume:1", "resume", nil)
+	if err != nil {
+		t.Fatal("resume blocked by pending cancel or cooldown:", err)
+	}
+	if err = st.FinishSubscriptionAction(ctx, u.ID, resume.ID, "sub_original", json.RawMessage(`{"resumed":true}`), true, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	resumedState, _ := st.GetSubscriptionLifecycle(ctx, u.ID)
+	if resumedState.PendingPlanID != "" || resumedState.EffectiveAt != nil || resumedState.OperationID != "" {
+		t.Fatalf("resume did not clear pending cancel: %+v", resumedState)
+	}
+	if !resumedState.LastChangeAt.Equal(*state.LastChangeAt) {
+		t.Fatal("resume altered cooldown timestamp")
+	}
+	// ClearPendingSubscriptionChange clears pending cancel when no operation is active.
+	cancel2, err := st.ReserveSubscriptionAction(ctx, u.ID, "cancel:2", "cancel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.FinishSubscriptionAction(ctx, u.ID, cancel2.ID, "sub_original", receipt, true, "FREE", &end); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.ClearPendingSubscriptionChange(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	clearedState, _ := st.GetSubscriptionLifecycle(ctx, u.ID)
+	if clearedState.PendingPlanID != "" || clearedState.EffectiveAt != nil {
+		t.Fatalf("ClearPendingSubscriptionChange did not clear pending state: %+v", clearedState)
+	}
 }
 
 func TestRefundReviewSnapshotCASAndSharedGate(t *testing.T) {

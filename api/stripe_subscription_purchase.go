@@ -132,6 +132,37 @@ func (h *handler) currentPurchaseSubscription(ctx context.Context, userID string
 	return active, nil
 }
 
+// activeOrCancelingStripeSubscription returns the single live Stripe subscription
+// for read/portal/status paths, including subscriptions scheduled to cancel at
+// period end, without relaxing currentPurchaseSubscription's active-only rule
+// for same-period upgrades or renewal scheduling.
+func (h *handler) activeOrCancelingStripeSubscription(ctx context.Context, userID string) (*store.Subscription, error) {
+	subs, err := h.store.ListSubscriptionsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var live *store.Subscription
+	for i := range subs {
+		s := &subs[i]
+		if s.Kind != "subscription" {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(s.PlanID)) {
+		case store.BillingPlanFree, store.BillingPlanTrialOnce5GB, store.BillingPlanWhitelistFree, store.BillingPlanPaused:
+			continue
+		}
+		switch s.Status {
+		case "canceled", "cancelled", "incomplete_expired", "expired", "refunded":
+			continue
+		}
+		if (s.Status != "active" && s.Status != "canceling" && s.Status != "trialing") || s.Provider != "stripe" || !strings.HasPrefix(s.ExternalID, "sub_") || live != nil {
+			return nil, errors.New("subscription requires reconciliation before another purchase")
+		}
+		live = s
+	}
+	return live, nil
+}
+
 func canUpgradeSubscriptionPlan(oldPlan, newPlan *store.BillingPlan) bool {
 	if oldPlan == nil || newPlan == nil {
 		return false
@@ -359,6 +390,7 @@ func (h *handler) stripeSubscriptionPreview(c *gin.Context) {
 		respondError(c, 409, "purchase_pending", "Payment or subscription synchronization is in progress")
 		return
 	}
+	h.reconcilePendingLifecycleOperation(c.Request.Context(), user.ID)
 	if pErr != nil || !planSupportsProductSlug(plan, req.ProductSlug) {
 		respondError(c, 400, "invalid_billing_plan", "Plan unavailable")
 		return
@@ -402,6 +434,7 @@ func (h *handler) executeSubscriptionPurchase(c *gin.Context, user *store.User, 
 		respondError(c, 409, "purchase_pending", "Payment or subscription synchronization is in progress")
 		return
 	}
+	h.reconcilePendingLifecycleOperation(ctx, user.ID)
 	verified, err := h.buildSubscriptionQuote(ctx, user.ID, plan, q.ProrationDate)
 	if err != nil || verified != q {
 		respondError(c, 409, "quote_changed", "The quote changed; preview again before paying")
@@ -689,21 +722,44 @@ func (h *handler) stripeSubscriptionPending(c *gin.Context) {
 		return
 	}
 	if op == nil {
+		h.reconcilePendingLifecycleOperation(c.Request.Context(), user.ID)
 		lifecycle, e := h.store.GetSubscriptionLifecycle(c.Request.Context(), user.ID)
 		if e != nil {
 			respondError(c, 503, "subscription_state_unavailable", "Cannot verify subscription state")
 			return
 		}
-		current, e := h.currentPurchaseSubscription(c.Request.Context(), user.ID)
+		current, e := h.activeOrCancelingStripeSubscription(c.Request.Context(), user.ID)
 		if e != nil {
 			c.JSON(200, gin.H{"pending": true})
 			return
 		}
 		planID := ""
+		subscriptionStatus := ""
+		externalID := ""
+		pendingPlanID := lifecycle.PendingPlanID
+		effectiveAt := lifecycle.EffectiveAt
 		if current != nil {
 			planID = current.PlanID
+			subscriptionStatus = current.Status
+			externalID = current.ExternalID
+			if strings.EqualFold(current.Status, "canceling") && pendingPlanID == "" {
+				pendingPlanID = store.BillingPlanFree
+				if end := subscriptionMetaTime(current.Meta, "expiresAt"); !end.IsZero() {
+					effectiveAt = &end
+				}
+			}
 		}
-		c.JSON(200, gin.H{"pending": lifecycle.OperationID != "", "planId": planID, "stateVersion": lifecycle.Version, "cooldownUntil": lifecycle.CooldownUntil(), "pendingPlanId": lifecycle.PendingPlanID, "effectiveAt": lifecycle.EffectiveAt, "refundReviewPending": lifecycle.RefundReviewPending})
+		c.JSON(200, gin.H{
+			"pending":             lifecycle.OperationID != "",
+			"planId":              planID,
+			"subscriptionStatus":  subscriptionStatus,
+			"externalId":          externalID,
+			"stateVersion":        lifecycle.Version,
+			"cooldownUntil":       lifecycle.CooldownUntil(),
+			"pendingPlanId":       pendingPlanID,
+			"effectiveAt":         effectiveAt,
+			"refundReviewPending": lifecycle.RefundReviewPending,
+		})
 		return
 	}
 	var q subscriptionQuote

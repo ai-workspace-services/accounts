@@ -538,6 +538,7 @@ func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refund
 	if !found {
 		return nil
 	}
+	h.clearPendingCancelIfNoCancelingSub(ctx, userID)
 	if user, err := h.store.GetUserByID(ctx, userID); err == nil && activeListedSubscriptionGrant(user, time.Now().UTC()) {
 		return nil
 	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {

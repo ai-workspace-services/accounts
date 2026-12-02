@@ -550,6 +550,14 @@ func (s *postgresStore) GetFinanceOperation(ctx context.Context, idempotencyKey 
 	return operation, err
 }
 
+func (s *postgresStore) GetFinanceOperationByID(ctx context.Context, id string) (*FinanceOperation, error) {
+	operation, err := scanFinanceOperation(s.db.QueryRowContext(ctx, `SELECT `+financeOperationColumns+` FROM public.finance_operations WHERE id = $1::uuid`, strings.TrimSpace(id)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrFinanceRecordNotFound
+	}
+	return operation, err
+}
+
 func (s *postgresStore) ListFinanceOperationsForReconciliation(ctx context.Context, limit int) ([]FinanceOperation, error) {
 	query := `SELECT ` + financeOperationColumns + ` FROM public.finance_operations o WHERE status IN ('pending', 'in_progress', 'failed', 'reconcile_needed') OR (operation_type = 'refund' AND status = 'succeeded' AND NOT EXISTS (SELECT 1 FROM public.finance_refunds r WHERE r.idempotency_key = o.idempotency_key)) ORDER BY updated_at ASC`
 	args := []any{}
