@@ -63,8 +63,8 @@ func (h *handler) createCustomUser(c *gin.Context) {
 		return
 	}
 
-	if !h.isRootAccount(requestUser) {
-		respondError(c, http.StatusForbidden, "root_only", "only root account can create custom uuid users")
+	if !store.IsAdminRole(requestUser.Role) {
+		respondError(c, http.StatusForbidden, "admin_only", "only admin or root account can create custom uuid users")
 		return
 	}
 
@@ -157,6 +157,10 @@ func (h *handler) pauseUser(c *gin.Context) {
 	userID := c.Param("userId")
 	user, err := h.store.GetUserByID(c.Request.Context(), userID)
 	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			respondError(c, http.StatusNotFound, "user_not_found", "user not found")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "user_lookup_failed", "failed to find user")
 		return
 	}
@@ -186,6 +190,10 @@ func (h *handler) resumeUser(c *gin.Context) {
 	userID := c.Param("userId")
 	user, err := h.store.GetUserByID(c.Request.Context(), userID)
 	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			respondError(c, http.StatusNotFound, "user_not_found", "user not found")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "user_lookup_failed", "failed to find user")
 		return
 	}
@@ -230,9 +238,10 @@ func (h *handler) setUserActive(c *gin.Context, active bool, actor *store.User) 
 		return
 	}
 
+	wasArchived := user.ArchivedAt != nil
 	if err := h.store.SetUserActiveWithAudit(c.Request.Context(), user.ID, active, actor.ID); err != nil {
-		if errors.Is(err, store.ErrUserAlreadyArchived) {
-			respondError(c, http.StatusConflict, "account_archived", "archived accounts must use reactivation")
+		if errors.Is(err, store.ErrUserNotFound) {
+			respondError(c, http.StatusNotFound, "user_not_found", "user not found")
 			return
 		}
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to update user active state and audit")
@@ -241,9 +250,13 @@ func (h *handler) setUserActive(c *gin.Context, active bool, actor *store.User) 
 
 	message := "user deactivated"
 	if active {
-		message = "user activated"
+		if wasArchived {
+			message = "user reactivated"
+		} else {
+			message = "user activated"
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{"message": message, "active": active})
+	c.JSON(http.StatusOK, gin.H{"message": message, "active": active, "reactivated": active && wasArchived})
 }
 
 // activateUser restores an account that cannot use any protected endpoint
@@ -286,6 +299,10 @@ func (h *handler) deleteUser(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "user_lookup_failed", "failed to find user")
 		return
 	}
+	if h.isRootAccount(user) {
+		respondError(c, http.StatusForbidden, "root_protected", "root account is protected from archive")
+		return
+	}
 	archivedAt := time.Now().UTC()
 	auditEntry := &store.AuditLog{
 		Action:    store.AuditActionUserArchive,
@@ -304,7 +321,7 @@ func (h *handler) deleteUser(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, store.ErrUserProtected) {
-			respondError(c, http.StatusForbidden, "user_protected", "administrator or paid accounts are protected from archive")
+			respondError(c, http.StatusForbidden, "root_protected", "root account is protected from archive")
 			return
 		}
 		if errors.Is(err, store.ErrUserAlreadyArchived) {
@@ -326,7 +343,8 @@ func (h *handler) deleteUser(c *gin.Context) {
 }
 
 func (h *handler) renewProxyUUID(c *gin.Context) {
-	if _, ok := h.requireAdminPermission(c, permissionAdminUsersRenewUUID); !ok {
+	actor, ok := h.requireAdminPermission(c, permissionAdminUsersRenewUUID)
+	if !ok {
 		return
 	}
 
@@ -342,7 +360,15 @@ func (h *handler) renewProxyUUID(c *gin.Context) {
 
 	user, err := h.store.GetUserByID(c.Request.Context(), userID)
 	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			respondError(c, http.StatusNotFound, "user_not_found", "user not found")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "user_lookup_failed", "failed to find user")
+		return
+	}
+	if h.isRootAccount(user) && !h.isRootAccount(actor) {
+		respondError(c, http.StatusForbidden, "root_protected", "root account proxy UUID cannot be modified")
 		return
 	}
 	if req.ExpiresAt != "" {

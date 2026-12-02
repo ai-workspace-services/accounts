@@ -323,3 +323,60 @@ func TestRefreshTokenHonorsDisabledAccount(t *testing.T) {
 		t.Fatalf("disabled account refreshed tokens: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAdminManagesNonRootUsersAndProtectsRoot(t *testing.T) {
+	h := newActiveHarness(t)
+
+	// Admin can assign admin role to a non-root user.
+	roleBody, _ := json.Marshal(map[string]string{"role": store.RoleAdmin})
+	roleReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users/"+h.target.ID+"/role", bytes.NewReader(roleBody))
+	roleReq.Header.Set("Content-Type", "application/json")
+	roleReq.Header.Set("Authorization", "Bearer "+h.adminToken)
+	roleRec := httptest.NewRecorder()
+	h.router.ServeHTTP(roleRec, roleReq)
+	if roleRec.Code != http.StatusOK {
+		t.Fatalf("expected admin to assign admin role to non-root user, got %d: %s", roleRec.Code, roleRec.Body.String())
+	}
+
+	// Admin cannot assign root role to anyone.
+	rootRoleBody, _ := json.Marshal(map[string]string{"role": store.RoleRoot})
+	rootRoleReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users/"+h.target.ID+"/role", bytes.NewReader(rootRoleBody))
+	rootRoleReq.Header.Set("Content-Type", "application/json")
+	rootRoleReq.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rootRoleRec := httptest.NewRecorder()
+	h.router.ServeHTTP(rootRoleRec, rootRoleReq)
+	if rootRoleRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected root role assignment to be rejected, got %d: %s", rootRoleRec.Code, rootRoleRec.Body.String())
+	}
+
+	// Admin cannot modify root proxy UUID, but can rotate non-root admin proxy UUID.
+	renewBody := []byte(`{"expires_in_days":0}`)
+	renewRootReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users/"+h.root.ID+"/renew-uuid", bytes.NewReader(renewBody))
+	renewRootReq.Header.Set("Content-Type", "application/json")
+	renewRootReq.Header.Set("Authorization", "Bearer "+h.adminToken)
+	renewRootRec := httptest.NewRecorder()
+	h.router.ServeHTTP(renewRootRec, renewRootReq)
+	if renewRootRec.Code != http.StatusForbidden {
+		t.Fatalf("expected non-root admin renewing root UUID to be forbidden, got %d: %s", renewRootRec.Code, renewRootRec.Body.String())
+	}
+
+	renewTargetReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users/"+h.target.ID+"/renew-uuid", bytes.NewReader(renewBody))
+	renewTargetReq.Header.Set("Content-Type", "application/json")
+	renewTargetReq.Header.Set("Authorization", "Bearer "+h.adminToken)
+	renewTargetRec := httptest.NewRecorder()
+	h.router.ServeHTTP(renewTargetRec, renewTargetReq)
+	if renewTargetRec.Code != http.StatusOK {
+		t.Fatalf("expected admin renewing non-root user UUID to succeed, got %d: %s", renewTargetRec.Code, renewTargetRec.Body.String())
+	}
+
+	// Admin can create a custom non-root user.
+	createBody := []byte(`{"email":"custom-nonroot@example.com","uuid":"550e8400-e29b-41d4-a716-446655440000","groups":["User"]}`)
+	createReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users", bytes.NewReader(createBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("Authorization", "Bearer "+h.adminToken)
+	createRec := httptest.NewRecorder()
+	h.router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("expected admin creating custom non-root user to succeed, got %d: %s", createRec.Code, createRec.Body.String())
+	}
+}

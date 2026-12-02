@@ -2031,8 +2031,7 @@ func (s *postgresStore) DeleteUser(ctx context.Context, id string, audit *AuditL
 		           'account_lifecycle_actor_type', 'account_lifecycle_actor_ref',
 		           'account_lifecycle_reason', 'account_lifecycle_transition_id'))
 		  AND to_regclass('public.account_lifecycle_events') IS NOT NULL
-		  AND to_regclass('public.audit_logs') IS NOT NULL
-		  AND to_regclass('public.subscriptions') IS NOT NULL`).Scan(&schemaReady); err != nil {
+		  AND to_regclass('public.audit_logs') IS NOT NULL`).Scan(&schemaReady); err != nil {
 		return err
 	}
 	if !schemaReady {
@@ -2100,21 +2099,9 @@ func (s *postgresStore) DeleteUser(ctx context.Context, id string, audit *AuditL
 	if lifecycleState != "active" || archivedAt.Valid {
 		return ErrUserAlreadyArchived
 	}
-	groups := decodeStringSlice(groupsRaw)
-	if IsAdminRole(role) || level == LevelAdmin ||
-		MonthlyQuotaGroup(&User{Groups: groups}) == MonthlyPlusQuotaLimitGroup ||
-		MonthlyQuotaGroup(&User{Groups: groups}) == MonthlyUnlimitedBetaQuotaGroup {
-		return ErrUserProtected
-	}
-	var paidSubscription bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
-		  SELECT 1 FROM public.subscriptions
-		  WHERE user_uuid = $1 AND status IN ('active', 'trialing', 'past_due')
-		)`, id).Scan(&paidSubscription); err != nil {
-		return err
-	}
-	if paidSubscription {
+	_ = level
+	_ = groupsRaw
+	if IsRootRole(role) {
 		return ErrUserProtected
 	}
 

@@ -730,6 +730,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	// on every protected endpoint. Different switches, deliberately named
 	// apart -- conflating them is how an inactive account looked unfixable.
 	authProtected.POST("/admin/users/:userId/activate", h.activateUser)
+	authProtected.POST("/admin/users/:userId/reactivate", h.activateUser)
 	authProtected.POST("/admin/users/:userId/deactivate", h.deactivateUser)
 	authProtected.DELETE("/admin/users/:userId", h.deleteUser)
 	authProtected.POST("/admin/users/:userId/renew-uuid", h.renewProxyUUID)
@@ -1519,6 +1520,7 @@ var allowedPermissionMatrixRoles = map[string]struct{}{
 }
 
 var assignableUserRoles = map[string]struct{}{
+	store.RoleAdmin:    {},
 	store.RoleOperator: {},
 	store.RoleUser:     {},
 	store.RoleReadOnly: {},
