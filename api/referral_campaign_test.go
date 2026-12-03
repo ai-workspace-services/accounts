@@ -1,13 +1,18 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"account/internal/store"
+	"github.com/gin-gonic/gin"
 )
 
 func TestReferralCampaignAdministrationAndPublicContract(t *testing.T) {
@@ -88,4 +93,224 @@ func TestReferralCampaignOpenClosePreservesDefinedDates(t *testing.T) {
 			t.Fatal("switch changed the defined schedule")
 		}
 	}
+}
+
+type stubReferralCampaignStore struct {
+	store.Store
+	getFn func(context.Context, time.Time) (*store.ReferralCampaign, error)
+}
+
+func (s *stubReferralCampaignStore) GetReferralCampaign(ctx context.Context, at time.Time) (*store.ReferralCampaign, error) {
+	return s.getFn(ctx, at)
+}
+
+func (s *stubReferralCampaignStore) ConfigureReferralCampaign(ctx context.Context, c *store.ReferralCampaign) (*store.ReferralCampaign, error) {
+	return s.Store.(store.ReferralCampaignStore).ConfigureReferralCampaign(ctx, c)
+}
+
+func (s *stubReferralCampaignStore) GetReferralRewardCampaign(ctx context.Context, rewardID string) (*store.ReferralCampaign, error) {
+	return s.Store.(store.ReferralCampaignStore).GetReferralRewardCampaign(ctx, rewardID)
+}
+
+func parseStructuredLogRecords(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	var records []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("unmarshal slog line %q: %v", line, err)
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
+func findLogRecordByMsg(records []map[string]any, msg string) map[string]any {
+	for _, rec := range records {
+		if rec["msg"] == msg {
+			return rec
+		}
+	}
+	return nil
+}
+
+func TestPublicReferralCampaignThreeStatesAndTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	runRequest := func(t *testing.T, getFn func(context.Context, time.Time) (*store.ReferralCampaign, error)) (int, string, http.Header, []map[string]any) {
+		t.Helper()
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		st := &stubReferralCampaignStore{
+			Store: store.NewMemoryStore(),
+			getFn: getFn,
+		}
+		router := gin.New()
+		RegisterRoutes(router, WithStore(st))
+		rec := referralContractRequest(t, router, http.MethodGet, "/api/referrals/campaign", "", nil)
+		return rec.Code, rec.Body.String(), rec.Header(), parseStructuredLogRecords(t, logBuf.String())
+	}
+
+	t.Run("ErrReferralNotFound returns 503 with config_missing structured log", func(t *testing.T) {
+		status, body, _, logs := runRequest(t, func(ctx context.Context, _ time.Time) (*store.ReferralCampaign, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				t.Error("expected referral campaign read context to carry a timeout deadline")
+			}
+			return nil, store.ErrReferralNotFound
+		})
+		if status == http.StatusOK {
+			t.Fatalf("must never swallow 5xx into 200; got status=%d body=%s", status, body)
+		}
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d body=%s", status, body)
+		}
+		var resp map[string]string
+		if err := json.Unmarshal([]byte(body), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp["error"] != "campaign_unavailable" || resp["message"] != "referral campaign configuration is unavailable" {
+			t.Fatalf("unexpected error payload: %+v", resp)
+		}
+		if strings.Contains(body, store.ErrReferralNotFound.Error()) {
+			t.Fatalf("response leaked internal error text: %s", body)
+		}
+
+		entry := findLogRecordByMsg(logs, "referral_campaign_unavailable")
+		if entry == nil {
+			t.Fatalf("expected referral_campaign_unavailable log entry, got %+v", logs)
+		}
+		if entry["level"] != "ERROR" || entry["error_category"] != referralCampaignErrConfigMissing {
+			t.Fatalf("unexpected log category/level: %+v", entry)
+		}
+		if entry["status"] != float64(http.StatusServiceUnavailable) || entry["path"] != "/api/referrals/campaign" || entry["method"] != http.MethodGet {
+			t.Fatalf("missing HTTP metadata in log: %+v", entry)
+		}
+		if errStr, _ := entry["err"].(string); !strings.Contains(errStr, store.ErrReferralNotFound.Error()) {
+			t.Fatalf("expected underlying ErrReferralNotFound in log err, got %q", errStr)
+		}
+	})
+
+	t.Run("real DB error returns 503 with db_error structured log and no internal leak", func(t *testing.T) {
+		dbErr := errors.New("ERROR: permission denied for table referral_campaign_revisions (SQLSTATE 42501)")
+		status, body, _, logs := runRequest(t, func(context.Context, time.Time) (*store.ReferralCampaign, error) {
+			return nil, dbErr
+		})
+		if status == http.StatusOK {
+			t.Fatalf("must never swallow 5xx into 200; got status=%d body=%s", status, body)
+		}
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d body=%s", status, body)
+		}
+		var resp map[string]string
+		if err := json.Unmarshal([]byte(body), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp["error"] != "campaign_unavailable" {
+			t.Fatalf("unexpected error payload: %+v", resp)
+		}
+		for _, leaked := range []string{"permission denied", "referral_campaign_revisions", "42501"} {
+			if strings.Contains(body, leaked) {
+				t.Fatalf("response leaked internal DB detail %q: %s", leaked, body)
+			}
+		}
+
+		entry := findLogRecordByMsg(logs, "referral_campaign_unavailable")
+		if entry == nil {
+			t.Fatalf("expected referral_campaign_unavailable log entry, got %+v", logs)
+		}
+		if entry["level"] != "ERROR" || entry["error_category"] != referralCampaignErrDBError {
+			t.Fatalf("unexpected log category/level: %+v", entry)
+		}
+		if entry["error_category"] == referralCampaignErrConfigMissing {
+			t.Fatalf("real DB error must be distinguishable from config_missing: %+v", entry)
+		}
+		if entry["status"] != float64(http.StatusServiceUnavailable) || entry["path"] != "/api/referrals/campaign" || entry["method"] != http.MethodGet {
+			t.Fatalf("missing HTTP metadata in log: %+v", entry)
+		}
+		if errStr, _ := entry["err"].(string); !strings.Contains(errStr, "permission denied for table referral_campaign_revisions") {
+			t.Fatalf("expected underlying DB error in log err, got %q", errStr)
+		}
+	})
+
+	t.Run("DB timeout returns 503 with db_timeout structured log", func(t *testing.T) {
+		origTimeout := referralCampaignReadTimeout
+		referralCampaignReadTimeout = 25 * time.Millisecond
+		t.Cleanup(func() { referralCampaignReadTimeout = origTimeout })
+
+		status, body, _, logs := runRequest(t, func(ctx context.Context, _ time.Time) (*store.ReferralCampaign, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		if status == http.StatusOK {
+			t.Fatalf("must never swallow timeout 5xx into 200; got status=%d body=%s", status, body)
+		}
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on timeout, got %d body=%s", status, body)
+		}
+		if strings.Contains(body, "deadline exceeded") {
+			t.Fatalf("response leaked internal timeout error: %s", body)
+		}
+
+		entry := findLogRecordByMsg(logs, "referral_campaign_unavailable")
+		if entry == nil {
+			t.Fatalf("expected referral_campaign_unavailable log entry, got %+v", logs)
+		}
+		if entry["error_category"] != referralCampaignErrDBTimeout {
+			t.Fatalf("expected db_timeout category, got %+v", entry)
+		}
+		if errStr, _ := entry["err"].(string); !strings.Contains(errStr, context.DeadlineExceeded.Error()) {
+			t.Fatalf("expected context deadline exceeded in log err, got %q", errStr)
+		}
+	})
+
+	t.Run("success returns 200 with unchanged contract and no error log", func(t *testing.T) {
+		start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+		end := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+		status, body, header, logs := runRequest(t, func(context.Context, time.Time) (*store.ReferralCampaign, error) {
+			return &store.ReferralCampaign{
+				Revision:    7,
+				Enabled:     true,
+				StartsAt:    &start,
+				EndsAt:      &end,
+				EffectiveAt: start,
+				ActorUUID:   "internal-actor-id",
+				Reason:      "internal audit reason",
+			}, nil
+		})
+		if status != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", status, body)
+		}
+		if header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("expected Cache-Control=no-store, got %q", header.Get("Cache-Control"))
+		}
+		var reply struct {
+			Campaign struct {
+				Revision        int64      `json:"revision"`
+				Enabled         bool       `json:"enabled"`
+				Active          bool       `json:"active"`
+				StartsAt        *time.Time `json:"startsAt"`
+				EndsAt          *time.Time `json:"endsAt"`
+				CashbackBps     int        `json:"cashbackBps"`
+				AnnualBonusDays int        `json:"annualBonusDays"`
+			} `json:"campaign"`
+		}
+		if err := json.Unmarshal([]byte(body), &reply); err != nil {
+			t.Fatalf("decode success response: %v", err)
+		}
+		if reply.Campaign.Revision != 7 || !reply.Campaign.Enabled || !reply.Campaign.Active || reply.Campaign.CashbackBps != 1000 || reply.Campaign.AnnualBonusDays != 30 {
+			t.Fatalf("unexpected success payload: %+v", reply.Campaign)
+		}
+		if strings.Contains(body, "internal audit reason") || strings.Contains(body, "internal-actor-id") {
+			t.Fatalf("success payload leaked internal audit fields: %s", body)
+		}
+		if entry := findLogRecordByMsg(logs, "referral_campaign_unavailable"); entry != nil {
+			t.Fatalf("did not expect error log on success, got %+v", entry)
+		}
+	})
 }

@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
 
-var ErrReferralCampaignInvalid = errors.New("invalid referral campaign configuration")
+var (
+	ErrReferralCampaignInvalid   = errors.New("invalid referral campaign configuration")
+	referralCampaignQueryTimeout = 3 * time.Second
+)
 
 // ReferralCampaign is an immutable revision of the single XConnect campaign.
 // Bounds are inclusive start and exclusive end; nil means no bound.
@@ -69,7 +73,12 @@ func (s *memoryStore) referralCampaignAt(at time.Time) *ReferralCampaign {
 	return selected
 }
 
-func (s *memoryStore) GetReferralCampaign(_ context.Context, at time.Time) (*ReferralCampaign, error) {
+func (s *memoryStore) GetReferralCampaign(ctx context.Context, at time.Time) (*ReferralCampaign, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	c := s.referralCampaignAt(at)
@@ -132,7 +141,25 @@ func scanReferralCampaign(row referralCampaignScanner) (*ReferralCampaign, error
 const referralCampaignColumns = `revision,enabled,starts_at,ends_at,effective_at,actor_uuid::text,reason`
 
 func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (*ReferralCampaign, error) {
-	return scanReferralCampaign(s.db.QueryRowContext(ctx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
+	if s == nil || s.db == nil {
+		return nil, errors.New("referral campaign store database is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, referralCampaignQueryTimeout)
+	defer cancel()
+	campaign, err := scanReferralCampaign(s.db.QueryRowContext(queryCtx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
+	if err != nil {
+		if errors.Is(err, ErrReferralNotFound) {
+			return nil, ErrReferralNotFound
+		}
+		if !errors.Is(err, context.DeadlineExceeded) && errors.Is(queryCtx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("query referral campaign: %w: %w", context.DeadlineExceeded, err)
+		}
+		return nil, fmt.Errorf("query referral campaign: %w", err)
+	}
+	return campaign, nil
 }
 
 func (s *postgresStore) ConfigureReferralCampaign(ctx context.Context, input *ReferralCampaign) (*ReferralCampaign, error) {

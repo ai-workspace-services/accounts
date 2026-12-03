@@ -1063,7 +1063,7 @@ func (h *handler) register(c *gin.Context) {
 		}
 		campaign, campaignErr := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
 		if campaignErr != nil {
-			respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
+			h.respondReferralCampaignUnavailable(c, campaignErr)
 			return
 		}
 		if campaign == nil || !campaign.Active(time.Now().UTC()) {

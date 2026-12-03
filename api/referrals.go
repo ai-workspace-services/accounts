@@ -35,7 +35,7 @@ func (h *handler) getReferralOverview(c *gin.Context) {
 	now := time.Now().UTC()
 	campaign, err := h.referralCampaignAt(c.Request.Context(), now)
 	if err != nil || campaign == nil {
-		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
+		h.respondReferralCampaignUnavailable(c, err)
 		return
 	}
 	summary, err := h.store.GetReferralSummary(c.Request.Context(), user.ID, now)
