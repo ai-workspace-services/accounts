@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,4 +131,123 @@ func TestReferralCampaignPostgresHistory(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM public.referral_reward_campaign_snapshots`); err == nil {
 		t.Fatal("reward snapshot DELETE accepted")
 	}
+}
+
+type stubCampaignConnector struct {
+	queryFn func(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error)
+}
+
+func (c *stubCampaignConnector) Connect(context.Context) (driver.Conn, error) {
+	return &stubCampaignConn{queryFn: c.queryFn}, nil
+}
+
+func (c *stubCampaignConnector) Driver() driver.Driver { return nil }
+
+type stubCampaignConn struct {
+	queryFn func(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error)
+}
+
+func (c *stubCampaignConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("not implemented")
+}
+func (c *stubCampaignConn) Close() error              { return nil }
+func (c *stubCampaignConn) Begin() (driver.Tx, error) { return nil, errors.New("not implemented") }
+func (c *stubCampaignConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return c.queryFn(ctx, query, args)
+}
+
+type stubCampaignRows struct {
+	cols []string
+	data [][]driver.Value
+	idx  int
+}
+
+func (r *stubCampaignRows) Columns() []string { return r.cols }
+func (r *stubCampaignRows) Close() error      { return nil }
+func (r *stubCampaignRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.data) {
+		return io.EOF
+	}
+	copy(dest, r.data[r.idx])
+	r.idx++
+	return nil
+}
+
+func TestPostgresStoreGetReferralCampaignErrorHandlingAndTimeout(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("ErrNoRows maps to ErrReferralNotFound", func(t *testing.T) {
+		db := sql.OpenDB(&stubCampaignConnector{
+			queryFn: func(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("expected query context deadline")
+				}
+				return &stubCampaignRows{cols: []string{"revision", "enabled", "starts_at", "ends_at", "effective_at", "actor_uuid", "reason"}}, nil
+			},
+		})
+		defer db.Close()
+
+		st := &postgresStore{db: db}
+		_, err := st.GetReferralCampaign(context.Background(), now)
+		if !errors.Is(err, ErrReferralNotFound) {
+			t.Fatalf("expected ErrReferralNotFound, got %v", err)
+		}
+	})
+
+	t.Run("DB error is preserved and not masked as ErrReferralNotFound", func(t *testing.T) {
+		wantErr := errors.New("ERROR: permission denied for table referral_campaign_revisions")
+		db := sql.OpenDB(&stubCampaignConnector{
+			queryFn: func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+				return nil, wantErr
+			},
+		})
+		defer db.Close()
+
+		st := &postgresStore{db: db}
+		_, err := st.GetReferralCampaign(context.Background(), now)
+		if err == nil || errors.Is(err, ErrReferralNotFound) || !strings.Contains(err.Error(), wantErr.Error()) {
+			t.Fatalf("expected wrapped DB error, got %v", err)
+		}
+	})
+
+	t.Run("slow query times out with context.DeadlineExceeded", func(t *testing.T) {
+		origTimeout := referralCampaignQueryTimeout
+		referralCampaignQueryTimeout = 25 * time.Millisecond
+		t.Cleanup(func() { referralCampaignQueryTimeout = origTimeout })
+
+		db := sql.OpenDB(&stubCampaignConnector{
+			queryFn: func(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		defer db.Close()
+
+		st := &postgresStore{db: db}
+		_, err := st.GetReferralCampaign(context.Background(), now)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+	})
+
+	t.Run("success returns scanned campaign", func(t *testing.T) {
+		db := sql.OpenDB(&stubCampaignConnector{
+			queryFn: func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+				return &stubCampaignRows{
+					cols: []string{"revision", "enabled", "starts_at", "ends_at", "effective_at", "actor_uuid", "reason"},
+					data: [][]driver.Value{{int64(4), true, now.Add(-time.Hour), now.Add(time.Hour), now.Add(-2 * time.Hour), "actor-1", "active"}},
+				}, nil
+			},
+		})
+		defer db.Close()
+
+		st := &postgresStore{db: db}
+		campaign, err := st.GetReferralCampaign(context.Background(), now)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if campaign == nil || campaign.Revision != 4 || !campaign.Enabled || !campaign.Active(now) {
+			t.Fatalf("unexpected campaign: %+v", campaign)
+		}
+	})
 }
