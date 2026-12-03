@@ -185,6 +185,9 @@ func TestPublicReferralCampaignThreeStatesAndTimeout(t *testing.T) {
 		if entry == nil {
 			t.Fatalf("expected referral_campaign_unavailable log entry, got %+v", logs)
 		}
+		if findLogRecordByMsg(logs, "api_error") != nil || len(logs) != 1 {
+			t.Fatalf("expected single structured log without duplicate api_error, got %+v", logs)
+		}
 		if entry["level"] != "ERROR" || entry["error_category"] != referralCampaignErrConfigMissing {
 			t.Fatalf("unexpected log category/level: %+v", entry)
 		}
@@ -266,6 +269,25 @@ func TestPublicReferralCampaignThreeStatesAndTimeout(t *testing.T) {
 		}
 		if errStr, _ := entry["err"].(string); !strings.Contains(errStr, context.DeadlineExceeded.Error()) {
 			t.Fatalf("expected context deadline exceeded in log err, got %q", errStr)
+		}
+		if findLogRecordByMsg(logs, "api_error") != nil || len(logs) != 1 {
+			t.Fatalf("expected single structured log without duplicate api_error, got %+v", logs)
+		}
+	})
+
+	t.Run("client cancel returns 503 with WARN context_canceled log and no duplicate ERROR", func(t *testing.T) {
+		status, body, _, logs := runRequest(t, func(context.Context, time.Time) (*store.ReferralCampaign, error) {
+			return nil, context.Canceled
+		})
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on context canceled, got %d body=%s", status, body)
+		}
+		if findLogRecordByMsg(logs, "api_error") != nil || len(logs) != 1 {
+			t.Fatalf("expected single WARN log without duplicate api_error, got %+v", logs)
+		}
+		entry := findLogRecordByMsg(logs, "referral_campaign_unavailable")
+		if entry == nil || entry["level"] != "WARN" || entry["error_category"] != referralCampaignErrContextCanceled {
+			t.Fatalf("expected WARN context_canceled log entry, got %+v", entry)
 		}
 	})
 

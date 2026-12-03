@@ -42,6 +42,10 @@ func classifyReferralCampaignError(err error) string {
 }
 
 func (h *handler) respondReferralCampaignUnavailable(c *gin.Context, err error) {
+	h.respondReferralCampaignUnavailableWithMessage(c, err, "referral campaign configuration is unavailable")
+}
+
+func (h *handler) respondReferralCampaignUnavailableWithMessage(c *gin.Context, err error, message string) {
 	if err == nil {
 		err = store.ErrReferralNotFound
 	}
@@ -65,8 +69,15 @@ func (h *handler) respondReferralCampaignUnavailable(c *gin.Context, err error) 
 		"method", method,
 	}
 	attrs = append(attrs, observability.TraceLogAttrs(ctx)...)
-	slog.ErrorContext(ctx, "referral_campaign_unavailable", attrs...)
-	respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
+	if category == referralCampaignErrContextCanceled {
+		slog.WarnContext(ctx, "referral_campaign_unavailable", attrs...)
+	} else {
+		slog.ErrorContext(ctx, "referral_campaign_unavailable", attrs...)
+	}
+	c.JSON(http.StatusServiceUnavailable, gin.H{
+		"error":   "campaign_unavailable",
+		"message": message,
+	})
 }
 
 func (h *handler) referralCampaignAt(ctx context.Context, at time.Time) (*store.ReferralCampaign, error) {
@@ -77,8 +88,12 @@ func (h *handler) referralCampaignAt(ctx context.Context, at time.Time) (*store.
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	readCtx, cancel := context.WithTimeout(ctx, referralCampaignReadTimeout)
-	defer cancel()
+	readCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		readCtx, cancel = context.WithTimeout(ctx, referralCampaignReadTimeout)
+		defer cancel()
+	}
 	campaign, err := st.GetReferralCampaign(readCtx, at)
 	if err != nil {
 		if !errors.Is(err, context.DeadlineExceeded) && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
@@ -176,7 +191,7 @@ func (h *handler) persistReferralCampaign(c *gin.Context, actor *store.User, inp
 	input.ActorUUID = actor.ID
 	st, ok := h.store.(store.ReferralCampaignStore)
 	if !ok {
-		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
+		h.respondReferralCampaignUnavailable(c, errReferralCampaignStoreUnavailable)
 		return
 	}
 	campaign, err := st.ConfigureReferralCampaign(c.Request.Context(), input)
@@ -185,7 +200,7 @@ func (h *handler) persistReferralCampaign(c *gin.Context, actor *store.User, inp
 			respondError(c, http.StatusBadRequest, "invalid_campaign", "invalid campaign dates or audit reason")
 			return
 		}
-		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration could not be saved")
+		h.respondReferralCampaignUnavailableWithMessage(c, err, "referral campaign configuration could not be saved")
 		return
 	}
 	// The immutable revision itself retains actor and reason atomically. The

@@ -147,8 +147,12 @@ func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, referralCampaignQueryTimeout)
-	defer cancel()
+	queryCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		queryCtx, cancel = context.WithTimeout(ctx, referralCampaignQueryTimeout)
+		defer cancel()
+	}
 	campaign, err := scanReferralCampaign(s.db.QueryRowContext(queryCtx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
 	if err != nil {
 		if errors.Is(err, ErrReferralNotFound) {
