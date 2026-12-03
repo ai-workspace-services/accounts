@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -132,34 +133,45 @@ func scanReferralCampaign(row referralCampaignScanner) (*ReferralCampaign, error
 const referralCampaignColumns = `revision,enabled,starts_at,ends_at,effective_at,actor_uuid::text,reason`
 
 func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (*ReferralCampaign, error) {
-	return scanReferralCampaign(s.db.QueryRowContext(ctx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
+	campaign, err := scanReferralCampaign(s.db.QueryRowContext(ctx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
+	if err != nil && !errors.Is(err, ErrReferralNotFound) {
+		return nil, fmt.Errorf("query public.referral_campaign_revisions: %w", err)
+	}
+	return campaign, err
 }
 
 func (s *postgresStore) ConfigureReferralCampaign(ctx context.Context, input *ReferralCampaign) (*ReferralCampaign, error) {
 	if err := validateReferralCampaign(input); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate input for public.referral_campaign_revisions: %w", err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("begin transaction for public.referral_campaign_revisions: %w", err)
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('xconnect-referral-campaign',0))`); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("lock public.referral_campaign_revisions: %w", err)
 	}
 	c, err := scanReferralCampaign(tx.QueryRowContext(ctx, `INSERT INTO public.referral_campaign_revisions(enabled,starts_at,ends_at,effective_at,actor_uuid,reason)
  SELECT $1,$2,$3,GREATEST(clock_timestamp(),COALESCE(MAX(effective_at)+interval '1 microsecond','1970-01-01'::timestamptz)),NULLIF($4,'')::uuid,$5 FROM public.referral_campaign_revisions RETURNING `+referralCampaignColumns, input.Enabled, input.StartsAt, input.EndsAt, strings.TrimSpace(input.ActorUUID), strings.TrimSpace(input.Reason)))
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrReferralNotFound) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("insert into public.referral_campaign_revisions: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("commit transaction for public.referral_campaign_revisions: %w", err)
 	}
 	return c, nil
 }
 
 func (s *postgresStore) GetReferralRewardCampaign(ctx context.Context, rewardID string) (*ReferralCampaign, error) {
-	return scanReferralCampaign(s.db.QueryRowContext(ctx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE revision=(SELECT campaign_revision FROM public.referral_reward_campaign_snapshots WHERE reward_id=$1)`, rewardID))
+	campaign, err := scanReferralCampaign(s.db.QueryRowContext(ctx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE revision=(SELECT campaign_revision FROM public.referral_reward_campaign_snapshots WHERE reward_id=$1)`, rewardID))
+	if err != nil && !errors.Is(err, ErrReferralNotFound) {
+		return nil, fmt.Errorf("query public.referral_campaign_revisions via public.referral_reward_campaign_snapshots: %w", err)
+	}
+	return campaign, err
 }
 
 var _ ReferralCampaignStore = (*memoryStore)(nil)
