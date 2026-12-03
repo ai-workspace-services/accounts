@@ -154,15 +154,6 @@ func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (
 		defer cancel()
 	}
 	campaign, err := scanReferralCampaign(s.db.QueryRowContext(queryCtx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
-	if errors.Is(err, ErrReferralNotFound) {
-		if seedErr := s.ensureDefaultReferralCampaignSeed(queryCtx); seedErr != nil {
-			if !errors.Is(seedErr, context.DeadlineExceeded) && errors.Is(queryCtx.Err(), context.DeadlineExceeded) {
-				return nil, fmt.Errorf("seed default referral campaign: %w: %w", context.DeadlineExceeded, seedErr)
-			}
-			return nil, fmt.Errorf("seed default referral campaign: %w", seedErr)
-		}
-		campaign, err = scanReferralCampaign(s.db.QueryRowContext(queryCtx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
-	}
 	if err != nil {
 		if errors.Is(err, ErrReferralNotFound) {
 			return nil, ErrReferralNotFound
@@ -176,16 +167,28 @@ func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (
 }
 
 func (s *postgresStore) ensureDefaultReferralCampaignSeed(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seedCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		seedCtx, cancel = context.WithTimeout(ctx, referralCampaignQueryTimeout)
+		defer cancel()
+	}
+	tx, err := s.db.BeginTx(seedCtx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('xconnect-referral-campaign',0))`); err != nil {
+	if _, err = tx.ExecContext(seedCtx, `SELECT pg_advisory_xact_lock(hashtextextended('xconnect-referral-campaign',0))`); err != nil {
 		return err
 	}
 	seed := defaultReferralCampaign()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO public.referral_campaign_revisions(enabled,starts_at,ends_at,effective_at,reason)
+	if _, err = tx.ExecContext(seedCtx, `INSERT INTO public.referral_campaign_revisions(enabled,starts_at,ends_at,effective_at,reason)
  SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM public.referral_campaign_revisions)`,
 		seed.Enabled, seed.StartsAt, seed.EndsAt, seed.EffectiveAt, seed.Reason); err != nil {
 		return err

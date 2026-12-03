@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,7 +73,11 @@ func New(ctx context.Context, cfg Config) (Store, func(context.Context) error, e
 			return db.Close()
 		}
 
-		return &postgresStore{db: db, allowSuperAdminCounting: cfg.AllowSuperAdminCounting}, cleanup, nil
+		st := &postgresStore{db: db, allowSuperAdminCounting: cfg.AllowSuperAdminCounting}
+		if seedErr := st.ensureDefaultReferralCampaignSeed(ctx); seedErr != nil {
+			slog.WarnContext(ctx, "referral_campaign_seed_skipped", "err", seedErr)
+		}
+		return st, cleanup, nil
 	default:
 		return nil, nil, fmt.Errorf("unsupported store driver %q", cfg.Driver)
 	}

@@ -13,11 +13,11 @@ import (
 )
 
 type referralSeedStubState struct {
-	mu          sync.Mutex
-	seeded      bool
-	insertErr   error
-	selectCalls int
-	seedCalls   int
+	mu        sync.Mutex
+	seeded    bool
+	insertErr error
+	lockCalls int
+	seedCalls int
 }
 
 type referralSeedDriver struct {
@@ -40,6 +40,12 @@ func (c *referralSeedConn) BeginTx(_ context.Context, _ driver.TxOptions) (drive
 }
 
 func (c *referralSeedConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	if strings.Contains(query, "pg_advisory_xact_lock") {
+		c.state.mu.Lock()
+		c.state.lockCalls++
+		c.state.mu.Unlock()
+		return driver.RowsAffected(0), nil
+	}
 	if strings.Contains(query, "INSERT INTO public.referral_campaign_revisions") {
 		c.state.mu.Lock()
 		defer c.state.mu.Unlock()
@@ -57,7 +63,6 @@ func (c *referralSeedConn) QueryContext(_ context.Context, query string, _ []dri
 	if strings.Contains(query, "FROM public.referral_campaign_revisions") {
 		c.state.mu.Lock()
 		defer c.state.mu.Unlock()
-		c.state.selectCalls++
 		if !c.state.seeded {
 			return &referralSeedRows{done: true}, nil
 		}
@@ -95,8 +100,6 @@ func (r *referralSeedRows) Next(dest []driver.Value) error {
 	return nil
 }
 
-var registerReferralSeedDriverOnce sync.Once
-
 func openReferralSeedStubDB(t *testing.T, state *referralSeedStubState) *sql.DB {
 	t.Helper()
 	name := "referral-seed-stub-" + t.Name()
@@ -109,35 +112,31 @@ func openReferralSeedStubDB(t *testing.T, state *referralSeedStubState) *sql.DB 
 	return db
 }
 
-func TestPostgresGetReferralCampaignSeedsEmptyTableIdempotently(t *testing.T) {
+func TestPostgresEnsureDefaultReferralCampaignSeed(t *testing.T) {
 	state := &referralSeedStubState{}
 	st := &postgresStore{db: openReferralSeedStubDB(t, state)}
 
+	if err := st.ensureDefaultReferralCampaignSeed(context.Background()); err != nil {
+		t.Fatalf("seed failed: %v", err)
+	}
+	if state.lockCalls != 1 || state.seedCalls != 1 || !state.seeded {
+		t.Fatalf("unexpected seed state: %+v", state)
+	}
+
 	campaign, err := st.GetReferralCampaign(context.Background(), time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC))
 	if err != nil {
-		t.Fatalf("expected auto-seeded campaign, got err=%v", err)
+		t.Fatalf("expected seeded campaign, got err=%v", err)
 	}
 	if campaign == nil || !campaign.Enabled || campaign.Revision != 1 || campaign.Reason != "initial XConnect campaign defaults" {
 		t.Fatalf("unexpected seeded campaign: %+v", campaign)
 	}
-	if state.seedCalls != 1 || state.selectCalls != 2 {
-		t.Fatalf("expected 1 seed and 2 selects, got seed=%d select=%d", state.seedCalls, state.selectCalls)
-	}
-
-	// Subsequent read hits directly without re-seeding.
-	if _, err := st.GetReferralCampaign(context.Background(), time.Date(2026, 12, 3, 6, 1, 0, 0, time.UTC)); err != nil {
-		t.Fatalf("subsequent read failed: %v", err)
-	}
-	if state.seedCalls != 1 || state.selectCalls != 3 {
-		t.Fatalf("expected no extra seed on subsequent read, got seed=%d select=%d", state.seedCalls, state.selectCalls)
-	}
 }
 
-func TestPostgresGetReferralCampaignSurfacesSeedError(t *testing.T) {
+func TestPostgresEnsureDefaultReferralCampaignSeedSurfacesError(t *testing.T) {
 	state := &referralSeedStubState{insertErr: errors.New("permission denied for table referral_campaign_revisions")}
 	st := &postgresStore{db: openReferralSeedStubDB(t, state)}
 
-	if _, err := st.GetReferralCampaign(context.Background(), time.Now().UTC()); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if err := st.ensureDefaultReferralCampaignSeed(context.Background()); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("expected permission denied seed error, got %v", err)
 	}
 }
