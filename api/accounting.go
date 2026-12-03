@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -95,12 +96,42 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.ensureFreeQuotaPeriod(c.Request.Context(), user, time.Now().UTC()); err != nil {
+	ctx := c.Request.Context()
+	if err := h.ensureFreeQuotaPeriod(ctx, user, time.Now().UTC()); err != nil {
 		respondError(c, 503, "quota_unavailable", "failed to reconcile quota period")
 		return
 	}
-	summaries, err := h.summarizeAccountTraffic(c.Request.Context(), user.ID, time.Time{}, time.Time{})
-	if err != nil {
+
+	var (
+		summaries         []store.AccountTrafficNodeSummary
+		summariesErr      error
+		currentBalanceUSD float64
+		quota             *store.AccountQuotaState
+		quotaErr          error
+		profile           *store.AccountBillingProfile
+		profileErr        error
+		wg                sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		summaries, summariesErr = h.summarizeAccountTraffic(ctx, user.ID, time.Time{}, time.Time{})
+	}()
+	go func() {
+		defer wg.Done()
+		currentBalanceUSD, _ = h.store.GetWalletBalance(ctx, user.ID, "USD")
+	}()
+	go func() {
+		defer wg.Done()
+		quota, quotaErr = h.store.GetAccountQuotaState(ctx, user.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		profile, profileErr = h.store.GetAccountBillingProfile(ctx, user.ID)
+	}()
+	wg.Wait()
+
+	if summariesErr != nil {
 		respondError(c, http.StatusInternalServerError, "usage_summary_unavailable", "failed to load usage summary")
 		return
 	}
@@ -123,7 +154,7 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		poolName := strings.TrimSpace(summary.RoutingPool)
 		if poolName == "" {
 			if !metadataLoaded {
-				agentPools, snapshotPools = h.loadNodeRoutingPoolMaps(c.Request.Context())
+				agentPools, snapshotPools = h.loadNodeRoutingPoolMaps(ctx)
 				metadataLoaded = true
 			}
 			poolName = resolveBucketRoutingPool(summary.NodeID, agentPools, snapshotPools)
@@ -136,7 +167,6 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 	}
 
 	currentBalance := 0.0
-	currentBalanceUSD, _ := h.store.GetWalletBalance(c.Request.Context(), user.ID, "USD")
 	remainingQuota := int64(0)
 	remainingHighSpeedQuota := int64(0)
 	includedQuota := int64(0)
@@ -152,7 +182,7 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 	var arrearsSince *time.Time
 	var periodStart, periodEnd *time.Time
 	var billingProfile *store.AccountBillingProfile
-	if quota, err := h.store.GetAccountQuotaState(c.Request.Context(), user.ID); err == nil && quota != nil {
+	if quotaErr == nil && quota != nil {
 		currentBalance = quota.CurrentBalance
 		remainingQuota = quota.RemainingIncludedQuota
 		remainingHighSpeedQuota = quota.RemainingHighSpeedQuota
@@ -164,7 +194,7 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		periodStart = quota.PeriodStart
 		periodEnd = quota.PeriodEnd
 	}
-	if profile, err := h.store.GetAccountBillingProfile(c.Request.Context(), user.ID); err == nil && profile != nil {
+	if profileErr == nil && profile != nil {
 		billingProfile = profile
 		includedQuota = profile.IncludedQuotaBytes
 		usedBytes = includedQuota - remainingQuota

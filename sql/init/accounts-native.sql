@@ -2714,6 +2714,13 @@ CREATE INDEX idx_billing_ledger_account_created ON public.billing_ledger USING b
 
 
 --
+-- Name: idx_billing_ledger_wallet_usd_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_billing_ledger_wallet_usd_account ON public.billing_ledger USING btree (account_uuid) INCLUDE (amount_delta) WHERE (entry_type = 'wallet_usd'::text);
+
+
+--
 -- Name: idx_email_campaigns_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3152,6 +3159,13 @@ CREATE INDEX idx_tenants_edition ON public.tenants USING btree (edition);
 --
 
 CREATE INDEX idx_traffic_minute_buckets_account_bucket ON public.traffic_minute_buckets USING btree (account_uuid, bucket_start DESC);
+
+
+--
+-- Name: idx_traffic_minute_buckets_account_summary; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_traffic_minute_buckets_account_summary ON public.traffic_minute_buckets USING btree (account_uuid) INCLUDE (node_id, routing_pool, uplink_bytes, downlink_bytes, total_bytes, bucket_start);
 
 
 --
