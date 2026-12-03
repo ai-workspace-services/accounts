@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -10,18 +11,43 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var errReferralCampaignStoreUnavailable = errors.New("referral campaign store does not implement ReferralCampaignStore")
+
 func (h *handler) referralCampaignAt(ctx context.Context, at time.Time) (*store.ReferralCampaign, error) {
 	st, ok := h.store.(store.ReferralCampaignStore)
 	if !ok {
-		return nil, errors.New("referral campaign configuration is unavailable")
+		return nil, errReferralCampaignStoreUnavailable
 	}
 	return st.GetReferralCampaign(ctx, at)
+}
+
+func logReferralCampaignUnavailable(c *gin.Context, campaign *store.ReferralCampaign, err error) {
+	errorMessage := "campaign_not_configured"
+	if err != nil {
+		errorMessage = err.Error()
+	}
+
+	kind, level := "query_failed", slog.LevelError
+	switch {
+	case errors.Is(err, store.ErrReferralNotFound) || (err == nil && campaign == nil):
+		kind, level = "no_rows", slog.LevelWarn
+	case errors.Is(err, errReferralCampaignStoreUnavailable):
+		kind = "store_unavailable"
+	}
+	slog.LogAttrs(c.Request.Context(), level, "referral campaign unavailable",
+		slog.String("event", "referral_campaign_unavailable"),
+		slog.String("error", errorMessage),
+		slog.String("error_kind", kind),
+		slog.String("path", c.Request.URL.Path),
+		slog.String("method", c.Request.Method),
+	)
 }
 
 func (h *handler) publicReferralCampaign(c *gin.Context) {
 	now := time.Now().UTC()
 	campaign, err := h.referralCampaignAt(c.Request.Context(), now)
 	if err != nil || campaign == nil {
+		logReferralCampaignUnavailable(c, campaign, err)
 		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
 		return
 	}
@@ -38,6 +64,7 @@ func (h *handler) adminGetReferralCampaign(c *gin.Context) {
 	}
 	campaign, err := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
 	if err != nil {
+		logReferralCampaignUnavailable(c, campaign, err)
 		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
 		return
 	}
@@ -91,6 +118,7 @@ func (h *handler) adminToggleReferralCampaign(c *gin.Context, enabled bool) {
 	}
 	current, err := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
 	if err != nil || current == nil {
+		logReferralCampaignUnavailable(c, current, err)
 		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
 		return
 	}
@@ -102,6 +130,7 @@ func (h *handler) persistReferralCampaign(c *gin.Context, actor *store.User, inp
 	input.ActorUUID = actor.ID
 	st, ok := h.store.(store.ReferralCampaignStore)
 	if !ok {
+		logReferralCampaignUnavailable(c, nil, errReferralCampaignStoreUnavailable)
 		respondError(c, http.StatusServiceUnavailable, "campaign_unavailable", "referral campaign configuration is unavailable")
 		return
 	}
