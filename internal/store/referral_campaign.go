@@ -166,6 +166,36 @@ func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (
 	return campaign, nil
 }
 
+func (s *postgresStore) ensureDefaultReferralCampaignSeed(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seedCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		seedCtx, cancel = context.WithTimeout(ctx, referralCampaignQueryTimeout)
+		defer cancel()
+	}
+	tx, err := s.db.BeginTx(seedCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(seedCtx, `SELECT pg_advisory_xact_lock(hashtextextended('xconnect-referral-campaign',0))`); err != nil {
+		return err
+	}
+	seed := defaultReferralCampaign()
+	if _, err = tx.ExecContext(seedCtx, `INSERT INTO public.referral_campaign_revisions(enabled,starts_at,ends_at,effective_at,reason)
+ SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM public.referral_campaign_revisions)`,
+		seed.Enabled, seed.StartsAt, seed.EndsAt, seed.EffectiveAt, seed.Reason); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *postgresStore) ConfigureReferralCampaign(ctx context.Context, input *ReferralCampaign) (*ReferralCampaign, error) {
 	if err := validateReferralCampaign(input); err != nil {
 		return nil, err
