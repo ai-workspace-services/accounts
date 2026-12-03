@@ -154,6 +154,15 @@ func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (
 		defer cancel()
 	}
 	campaign, err := scanReferralCampaign(s.db.QueryRowContext(queryCtx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
+	if errors.Is(err, ErrReferralNotFound) {
+		if seedErr := s.ensureDefaultReferralCampaignSeed(queryCtx); seedErr != nil {
+			if !errors.Is(seedErr, context.DeadlineExceeded) && errors.Is(queryCtx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("seed default referral campaign: %w: %w", context.DeadlineExceeded, seedErr)
+			}
+			return nil, fmt.Errorf("seed default referral campaign: %w", seedErr)
+		}
+		campaign, err = scanReferralCampaign(s.db.QueryRowContext(queryCtx, `SELECT `+referralCampaignColumns+` FROM public.referral_campaign_revisions WHERE effective_at<=$1 ORDER BY effective_at DESC,revision DESC LIMIT 1`, at.UTC()))
+	}
 	if err != nil {
 		if errors.Is(err, ErrReferralNotFound) {
 			return nil, ErrReferralNotFound
@@ -164,6 +173,24 @@ func (s *postgresStore) GetReferralCampaign(ctx context.Context, at time.Time) (
 		return nil, fmt.Errorf("query referral campaign: %w", err)
 	}
 	return campaign, nil
+}
+
+func (s *postgresStore) ensureDefaultReferralCampaignSeed(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('xconnect-referral-campaign',0))`); err != nil {
+		return err
+	}
+	seed := defaultReferralCampaign()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO public.referral_campaign_revisions(enabled,starts_at,ends_at,effective_at,reason)
+ SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM public.referral_campaign_revisions)`,
+		seed.Enabled, seed.StartsAt, seed.EndsAt, seed.EffectiveAt, seed.Reason); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *postgresStore) ConfigureReferralCampaign(ctx context.Context, input *ReferralCampaign) (*ReferralCampaign, error) {
