@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "migration_version": 2026112401,
-  "schema_sha256": "6d76daecc76cc71b958a95d654df4e6822660c3186a09e952b950d2ad2857798",
+  "migration_version": 2026120301,
+  "schema_sha256": "94fe489049dd0caa00baac1429b79aa688f3e2f149fb1e42d2c05b05a1a92f4f",
   "business_table_count": 80,
   "source_files": [
     {
@@ -163,6 +163,10 @@
     {
       "path": "sql/migrations/2026112401_cleanup_legacy_free_profiles_and_segments.up.sql",
       "sha256": "c8d847f8bf63001e6c05c11a4917e76526e194bbe87707d5915080322fb4a064"
+    },
+    {
+      "path": "sql/migrations/2026120301_usage_summary_indexes.up.sql",
+      "sha256": "ef80ffc8d31e643012d3e13f6cb08b86c414c4b31adb9a02d2f9feeff841eea7"
     },
     {
       "path": "sql/schema.sql",
