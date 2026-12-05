@@ -1583,6 +1583,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 		api.WithSessionTTL(cfg.Session.TTL),
 		api.WithEmailSender(emailSender),
 		api.WithEmailVerification(emailVerificationEnabled),
+		api.WithAccountDeletionRequests(gormDB.Dialector.Name() == "postgres" && envBoolDefault("ACCOUNT_DELETION_REQUESTS_ENABLED", false)),
 		api.WithRegistrationMode(cfg.Auth.RegistrationMode),
 		api.WithTokenService(tokenService),
 		api.WithOAuthFrontendURL(cfg.Auth.OAuth.FrontendURL),

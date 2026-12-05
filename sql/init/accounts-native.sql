@@ -200,7 +200,7 @@ CREATE TABLE public.account_lifecycle_events (
     CONSTRAINT account_lifecycle_events_from_state_ck CHECK (((from_state IS NULL) OR (from_state = ANY (ARRAY['active'::text, 'archived'::text, 'self_cancelled'::text, 'reactivation_pending'::text])))),
     CONSTRAINT account_lifecycle_events_metadata_object_ck CHECK ((jsonb_typeof(metadata) = 'object'::text)),
     CONSTRAINT account_lifecycle_events_state_change_ck CHECK (((from_state IS NULL) OR (from_state <> to_state))),
-    CONSTRAINT account_lifecycle_events_to_state_ck CHECK ((to_state = ANY (ARRAY['active'::text, 'archived'::text, 'self_cancelled'::text, 'reactivation_pending'::text])))
+    CONSTRAINT account_lifecycle_events_to_state_ck CHECK ((to_state = ANY (ARRAY['active'::text, 'archived'::text, 'self_cancelled'::text, 'reactivation_pending'::text, 'deletion_pending'::text])))
 );
 
 
@@ -1067,7 +1067,7 @@ CREATE TABLE public.password_recovery_challenges (
     invalidated_at timestamp with time zone,
     CONSTRAINT password_recovery_challenges_attempts_ck CHECK ((failed_attempts >= 0)),
     CONSTRAINT password_recovery_challenges_hash_ck CHECK ((length(secret_hash) > 0)),
-    CONSTRAINT password_recovery_challenges_kind_ck CHECK ((challenge_kind = ANY (ARRAY['token'::text, 'code'::text]))),
+    CONSTRAINT password_recovery_challenges_kind_ck CHECK ((challenge_kind = ANY (ARRAY['token'::text, 'code'::text, 'account_deletion_email'::text]))),
     CONSTRAINT password_recovery_challenges_terminal_state_ck CHECK (((consumed_at IS NULL) OR (invalidated_at IS NULL)))
 );
 
@@ -1675,7 +1675,8 @@ CREATE TABLE public.users (
     account_lifecycle_actor_ref text,
     account_lifecycle_reason text,
     account_lifecycle_transition_id uuid,
-    CONSTRAINT users_account_lifecycle_state_ck CHECK ((account_lifecycle_state = ANY (ARRAY['active'::text, 'archived'::text, 'self_cancelled'::text, 'reactivation_pending'::text]))),
+    CONSTRAINT users_account_lifecycle_state_ck CHECK ((account_lifecycle_state = ANY (ARRAY['active'::text, 'archived'::text, 'self_cancelled'::text, 'reactivation_pending'::text, 'deletion_pending'::text]))),
+    CONSTRAINT users_deletion_pending_inactive_ck CHECK (account_lifecycle_state <> 'deletion_pending' OR NOT active),
     CONSTRAINT users_subscription_validity_order_ck CHECK (((subscription_valid_from IS NULL) OR (subscription_valid_until IS NULL) OR (subscription_valid_until >= subscription_valid_from)))
 );
 
@@ -4184,3 +4185,54 @@ ALTER TABLE public.team_agent_enrollments ENABLE ROW LEVEL SECURITY;
 --
 -- PostgreSQL database dump complete
 --
+
+-- A legacy reactivation request or a stale writer cannot clear deletion
+-- intent or enable access while an operator is handling the request.
+CREATE FUNCTION public.guard_pending_account_deletion() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.account_lifecycle_state = 'deletion_pending'
+      AND (NEW.active OR NEW.account_lifecycle_state <> OLD.account_lifecycle_state) THEN
+    RAISE EXCEPTION 'account deletion is pending'
+      USING ERRCODE = '23514', CONSTRAINT = 'users_deletion_pending_lock';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER users_deletion_pending_lock
+  BEFORE UPDATE OF active, account_lifecycle_state ON public.users
+  FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_deletion();
+
+-- Serialize late login/bridge issuance against the account lock taken at
+-- deletion acceptance so an in-flight request cannot recreate access.
+CREATE FUNCTION public.guard_pending_account_credentials() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  lifecycle_state text;
+BEGIN
+  IF TG_TABLE_NAME = 'bridge_credentials' THEN
+    IF NEW.status <> 'active' THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  SELECT u.account_lifecycle_state INTO lifecycle_state
+  FROM public.users u WHERE u.uuid = NEW.user_uuid FOR KEY SHARE;
+  IF lifecycle_state = 'deletion_pending' THEN
+    RAISE EXCEPTION 'account deletion is pending'
+      USING ERRCODE = '23514', CONSTRAINT = 'users_deletion_pending_lock';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER sessions_deletion_pending_lock
+  BEFORE INSERT OR UPDATE OF user_uuid ON public.sessions
+  FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_credentials();
+
+CREATE TRIGGER bridge_credentials_deletion_pending_lock
+  BEFORE INSERT OR UPDATE OF user_uuid, status, token_hash ON public.bridge_credentials
+  FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_credentials();

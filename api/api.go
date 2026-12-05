@@ -165,6 +165,10 @@ type handler struct {
 	mfaRecoveryByUser              *auth.RateLimiter
 	loginAttemptsByIP              *auth.RateLimiter
 	loginAttemptsByIdentifier      *auth.RateLimiter
+
+	accountDeletionRequestsEnabled bool
+	deletionProofByIP              *auth.RateLimiter
+	deletionProofByUser            *auth.RateLimiter
 }
 
 type memoryBridgeCredential struct {
@@ -474,6 +478,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		passwordRecoveryConfirmByEmail: auth.NewRateLimiter(passwordRecoveryConfirmEmailLimit, passwordRecoveryConfirmEmailWindow),
 		mfaRecoveryByIP:                auth.NewRateLimiter(mfaRecoveryAttemptLimit, mfaRecoveryAttemptWindow),
 		mfaRecoveryByUser:              auth.NewRateLimiter(mfaRecoveryAttemptLimit, mfaRecoveryAttemptWindow),
+		deletionProofByIP:              auth.NewRateLimiter(30, time.Minute),
+		deletionProofByUser:            auth.NewRateLimiter(5, time.Minute),
 		loginAttemptsByIP:              auth.NewRateLimiter(loginIPAttemptLimit, loginIPAttemptWindow),
 		loginAttemptsByIdentifier:      auth.NewRateLimiter(loginIdentifierAttemptLimit, loginIdentifierAttemptWindow),
 	}
@@ -636,6 +642,10 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/password/reset/confirm", h.confirmPasswordReset)
 	authProtected.POST("/password/reset/mfa", h.resetPasswordWithMFA)
 	authProtected.DELETE("/account", h.selfCancelFreeAccount)
+	if h.accountDeletionRequestsEnabled {
+		authGroup.POST("/account/deletion-request", h.requestAccountDeletion)
+		authGroup.POST("/account/deletion-request/email-code", h.issueAccountDeletionEmailCode)
+	}
 
 	authProtected.GET("/subscriptions", h.listSubscriptions)
 	authProtected.POST("/subscriptions", h.upsertSubscription)
