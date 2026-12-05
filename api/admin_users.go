@@ -240,6 +240,10 @@ func (h *handler) setUserActive(c *gin.Context, active bool, actor *store.User) 
 
 	wasArchived := user.ArchivedAt != nil
 	if err := h.store.SetUserActiveWithAudit(c.Request.Context(), user.ID, active, actor.ID); err != nil {
+		if errors.Is(err, store.ErrAccountDeletionPending) {
+			respondError(c, http.StatusConflict, "account_deletion_pending", "account deletion is pending")
+			return
+		}
 		if errors.Is(err, store.ErrUserNotFound) {
 			respondError(c, http.StatusNotFound, "user_not_found", "user not found")
 			return

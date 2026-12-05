@@ -64,6 +64,10 @@ DROP TRIGGER trg_rbac_roles_set_updated_at ON public.rbac_roles;
 DROP TRIGGER trg_users_set_updated_at ON public.users;
 DROP TRIGGER users_no_delete_trg ON public.users;
 DROP TRIGGER users_no_truncate_trg ON public.users;
+DROP TRIGGER users_deletion_pending_lock ON public.users;
+DROP TRIGGER trg_sessions_set_updated_at ON public.sessions;
+DROP TRIGGER sessions_deletion_pending_lock ON public.sessions;
+DROP TRIGGER bridge_credentials_deletion_pending_lock ON public.bridge_credentials;
 ALTER TABLE public.users ALTER COLUMN email SET NOT NULL;
 ALTER TABLE public.tenant_domains DROP CONSTRAINT tenant_domains_tenant_id_fkey;
 ALTER TABLE public.tenant_memberships DROP CONSTRAINT tenant_memberships_tenant_id_fkey;
@@ -118,7 +122,7 @@ INSERT INTO public.users(uuid,username,password,email,proxy_uuid) VALUES('000000
 		t.Fatal("script created an application migration checkpoint", err)
 	}
 	var existingScopeTriggers int
-	if err = db.QueryRow(`SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal AND c.relname IN ('account_lifecycle_events','rbac_permissions','rbac_role_permissions','rbac_roles','users')`).Scan(&existingScopeTriggers); err != nil || existingScopeTriggers != 0 {
+	if err = db.QueryRow(`SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal AND c.relname IN ('account_lifecycle_events','bridge_credentials','rbac_permissions','rbac_role_permissions','rbac_roles','sessions','users')`).Scan(&existingScopeTriggers); err != nil || existingScopeTriggers != 0 {
 		t.Fatalf("compatibility operation unexpectedly changed existing target trigger behavior: count=%d err=%v", existingScopeTriggers, err)
 	}
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})

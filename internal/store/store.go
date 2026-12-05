@@ -749,6 +749,7 @@ type Store interface {
 	// DeleteUser archives an account and atomically records the operator audit
 	// and lifecycle transition. Implementations must reject unsupported schemas.
 	DeleteUser(ctx context.Context, id string, audit *AuditLog, requestID string) error
+	RequestAccountDeletion(ctx context.Context, verified *User, sessionToken, emailProof string) (AccountDeletionReceipt, error)
 
 	// Email Blacklist
 	AddToBlacklist(ctx context.Context, email string) error
@@ -961,6 +962,7 @@ type memoryStore struct {
 	overlayConfigAcks       map[string]*OverlayConfigAck
 	sessions                map[string]*sessionRecord
 	passwordRecovery        map[string]*PasswordRecoveryChallenge
+	accountDeletionRequests map[string]AccountDeletionReceipt
 	mfaResetRequests        map[string]*MFAResetRequest
 	mfaRecoveryCodes        map[string]*MFARecoveryCode
 	oauthExchangeCodes      map[string]*oauthExchangeRecord
@@ -1083,6 +1085,7 @@ func newMemoryStore(allowSuperAdminCounting bool) Store {
 		overlayConfigAcks:       make(map[string]*OverlayConfigAck),
 		sessions:                make(map[string]*sessionRecord),
 		passwordRecovery:        make(map[string]*PasswordRecoveryChallenge),
+		accountDeletionRequests: make(map[string]AccountDeletionReceipt),
 		mfaResetRequests:        make(map[string]*MFAResetRequest),
 		mfaRecoveryCodes:        make(map[string]*MFARecoveryCode),
 		oauthExchangeCodes:      make(map[string]*oauthExchangeRecord),
@@ -1260,6 +1263,10 @@ func (s *memoryStore) UpdateUser(ctx context.Context, user *User) error {
 	existing, ok := s.byID[user.ID]
 	if !ok {
 		return ErrUserNotFound
+	}
+
+	if _, pending := s.accountDeletionRequests[user.ID]; pending && user.Active {
+		return ErrAccountDeletionPending
 	}
 
 	normalizedName := strings.TrimSpace(user.Name)
@@ -2188,7 +2195,7 @@ func (s *memoryStore) DeleteUser(ctx context.Context, id string, audit *AuditLog
 	if !ok {
 		return ErrUserNotFound
 	}
-	if user.ArchivedAt != nil {
+	if _, pending := s.accountDeletionRequests[id]; pending || user.ArchivedAt != nil {
 		return ErrUserAlreadyArchived
 	}
 	if IsRootRole(user.Role) {
@@ -2338,6 +2345,9 @@ func (s *memoryStore) DeleteStaleAgents(ctx context.Context, staleThreshold time
 func (s *memoryStore) CreateSession(ctx context.Context, token, userID string, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, pending := s.accountDeletionRequests[userID]; pending {
+		return ErrAccountDeletionPending
+	}
 	s.sessions[token] = &sessionRecord{
 		UserID:    userID,
 		ExpiresAt: expiresAt,

@@ -91,6 +91,9 @@ func (s *memoryStore) SetUserActiveWithAudit(ctx context.Context, id string, act
 	if !ok {
 		return ErrUserNotFound
 	}
+	if _, pending := s.accountDeletionRequests[id]; active && pending {
+		return ErrAccountDeletionPending
+	}
 	if active && user.ArchivedAt != nil {
 		now := time.Now().UTC()
 		transitionID := uuid.NewString()
@@ -221,6 +224,9 @@ func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, a
 		return tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET active = $1, updated_at = now() WHERE uuid = $2`, active, id); err != nil {
+		if isAccountDeletionLock(err) {
+			return ErrAccountDeletionPending
+		}
 		return err
 	}
 	entry := activeStateAudit(id, actor, before, active)

@@ -67,6 +67,37 @@
 | `PUT` | `/api/auth/admin/homepage-video` | `api/homepage_video.go` | admin permission on session | body:`defaultEntry,overrides` | `200 {"defaultEntry","overrides"}` | session store, homepage video GORM service |
 | `GET` | `/api/auth/users` | `api/api.go` | admin read permission on session / admin read permission on session | 无 / None | `200 [sanitizeUser,...]` | session store, `store.Store`, admin permission guard |
 
+### Self-service account deletion request
+
+Intake is off by default. With `ACCOUNT_DELETION_REQUESTS_ENABLED` unset or false,
+both new routes return `404`. Enable intake only after applying the Accounts
+schema upgrade and qualifying operator fulfillment for retention, Billing and
+edge/overlay revocation. Keep the App entry hidden until that release gate
+passes. The recoverable Free cancellation route `DELETE /api/auth/account`
+keeps its existing contract.
+
+Both new routes require `Authorization: Bearer <Accounts session token>`.
+Cookie-only requests, query tokens and self-contained JWTs cannot authorize
+intake. The account comes from the server-side session. Free, paid and Team
+customers use the same routes. Root and shared read-only accounts are protected.
+
+| Request | Body | Success |
+| --- | --- | --- |
+| `POST /api/auth/account/deletion-request/email-code` | Empty. For a passwordless account with a verified email. | `202 {"status":"email_code_sent","expiresAt":"…"}` |
+| `POST /api/auth/account/deletion-request` | `{"password":"…"}` or `{"emailCode":"…"}` for a passwordless account. Include `"mfaCode"` when MFA is enabled. | `202 {"requestId":"…","status":"pending","requestedAt":"…"}` |
+
+The email code expires after ten minutes and is valid only in the session
+that requested it. A successful intake disables Accounts access, revokes
+server-side sessions, and expires the session cookie on the response. The App
+should clear its local session and show that the request is pending. A retry
+with the revoked session returns `401`.
+
+Operators can find the receipt in
+`GET /api/auth/admin/audit?action=account.user.deletion_requested` with audit
+read permission. Intake has no completion processor or completion response.
+The operator workflow must confirm billing and edge disposition and apply the
+approved data retention policy before an account can be considered deleted.
+
 ## 4. Auth 作用域管理员接口 / Auth-Scoped Admin Operations
 
 | 方法 / Method | 路径 / Path | Owner file | 认证 / Auth | 请求参数 / Request | 成功返回 / Success | 主要依赖 / Main dependencies |

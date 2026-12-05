@@ -37,11 +37,16 @@ func (s *memoryStore) CreatePasswordRecoveryCodeChallenge(ctx context.Context, c
 	email := strings.ToLower(strings.TrimSpace(challenge.Email))
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.byID[challenge.UserID]; !ok {
+	user := s.byID[challenge.UserID]
+	if user == nil {
 		return ErrUserNotFound
 	}
+	if challenge.Kind == AccountDeletionEmailChallenge &&
+		(!user.Active || user.PasswordHash != "" || !user.EmailVerified || !strings.EqualFold(user.Email, email)) {
+		return ErrAccountDeletionProof
+	}
 	for _, existing := range s.passwordRecovery {
-		if existing.Kind == "code" && strings.EqualFold(existing.Email, email) && cooldown > 0 && challenge.CreatedAt.Sub(existing.CreatedAt) < cooldown {
+		if existing.Kind == challenge.Kind && strings.EqualFold(existing.Email, email) && cooldown > 0 && challenge.CreatedAt.Sub(existing.CreatedAt) < cooldown {
 			return ErrPasswordRecoveryCooldown
 		}
 	}
@@ -120,7 +125,7 @@ func (s *memoryStore) CompletePasswordRecovery(ctx context.Context, challengeID,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	challenge, ok := s.passwordRecovery[challengeID]
-	if !ok || !challenge.ConsumedAt.IsZero() || !challenge.InvalidatedAt.IsZero() || !now.Before(challenge.ExpiresAt) || now.Before(challenge.LockedUntil) {
+	if !ok || challenge.Kind == AccountDeletionEmailChallenge || !challenge.ConsumedAt.IsZero() || !challenge.InvalidatedAt.IsZero() || !now.Before(challenge.ExpiresAt) || now.Before(challenge.LockedUntil) {
 		return ErrPasswordRecoveryInvalid
 	}
 	user, ok := s.byID[challenge.UserID]
@@ -180,10 +185,22 @@ func (s *postgresStore) CreatePasswordRecoveryCodeChallenge(ctx context.Context,
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, email); err != nil {
 		return err
 	}
+	if challenge.Kind == AccountDeletionEmailChallenge {
+		var eligible bool
+		err := tx.QueryRowContext(ctx, `SELECT active AND account_lifecycle_state <> 'deletion_pending'
+  AND password = '' AND email_verified AND lower(email) = $2
+FROM public.users WHERE uuid = $1 FOR KEY SHARE`, challenge.UserID, email).Scan(&eligible)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !eligible) {
+			return ErrAccountDeletionProof
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if cooldown > 0 {
 		var latest sql.NullTime
 		if err := tx.QueryRowContext(ctx, `SELECT max(created_at) FROM public.password_recovery_challenges
-WHERE challenge_kind = 'code' AND lower(email_snapshot) = lower($1)`, email).Scan(&latest); err != nil {
+WHERE challenge_kind = $2 AND lower(email_snapshot) = lower($1)`, email, challenge.Kind).Scan(&latest); err != nil {
 			return err
 		}
 		if latest.Valid && challenge.CreatedAt.Before(latest.Time.Add(cooldown)) {
@@ -192,15 +209,15 @@ WHERE challenge_kind = 'code' AND lower(email_snapshot) = lower($1)`, email).Sca
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE public.password_recovery_challenges
 SET invalidated_at = $2
-WHERE user_uuid = $1 AND challenge_kind = 'code'
-  AND consumed_at IS NULL AND invalidated_at IS NULL`, challenge.UserID, challenge.CreatedAt.UTC())
+WHERE user_uuid = $1 AND challenge_kind = $3
+  AND consumed_at IS NULL AND invalidated_at IS NULL`, challenge.UserID, challenge.CreatedAt.UTC(), challenge.Kind)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO public.password_recovery_challenges
 (id, user_uuid, email_snapshot, challenge_kind, secret_hash, expires_at, created_at)
-VALUES ($1, $2, $3, 'code', $4, $5, $6)`, challenge.ID, challenge.UserID, email,
-		challenge.SecretHash, challenge.ExpiresAt.UTC(), challenge.CreatedAt.UTC())
+VALUES ($1, $2, $3, $4, $5, $6, $7)`, challenge.ID, challenge.UserID, email,
+		challenge.Kind, challenge.SecretHash, challenge.ExpiresAt.UTC(), challenge.CreatedAt.UTC())
 	if err != nil {
 		return err
 	}
@@ -270,7 +287,7 @@ func (s *postgresStore) CompletePasswordRecovery(ctx context.Context, challengeI
 	var userID string
 	err = tx.QueryRowContext(ctx, `UPDATE public.password_recovery_challenges
 SET consumed_at = $2
-WHERE id = $1 AND consumed_at IS NULL AND invalidated_at IS NULL
+WHERE id = $1 AND challenge_kind IN ('token', 'code') AND consumed_at IS NULL AND invalidated_at IS NULL
   AND expires_at > $2 AND (locked_until IS NULL OR locked_until <= $2)
 RETURNING user_uuid::text`, challengeID, now.UTC()).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {

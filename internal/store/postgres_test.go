@@ -141,11 +141,11 @@ func TestPostgresCreatePasswordRecoveryCodeChallengeUsesCooldownAndMatchingSQLAr
 	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)`).
 		WithArgs("person@example.com").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT max\(created_at\) FROM public\.password_recovery_challenges`).
-		WithArgs("person@example.com").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
+		WithArgs("person@example.com", "code").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE public\.password_recovery_challenges\s+SET invalidated_at = \$2`).
-		WithArgs("user-id", now).WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs("user-id", now, "code").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO public\.password_recovery_challenges`).
-		WithArgs("challenge-id", "user-id", "person@example.com", "bcrypt-hash", challenge.ExpiresAt, now).
+		WithArgs("challenge-id", "user-id", "person@example.com", "code", "bcrypt-hash", challenge.ExpiresAt, now).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -173,7 +173,7 @@ func TestPostgresCreatePasswordRecoveryCodeChallengeRejectsCooldown(t *testing.T
 	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)`).
 		WithArgs("person@example.com").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT max\(created_at\) FROM public\.password_recovery_challenges`).
-		WithArgs("person@example.com").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(now.Add(-30 * time.Second)))
+		WithArgs("person@example.com", "code").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(now.Add(-30 * time.Second)))
 	mock.ExpectRollback()
 
 	if err := st.CreatePasswordRecoveryCodeChallenge(context.Background(), challenge, time.Minute); !errors.Is(err, ErrPasswordRecoveryCooldown) {

@@ -1,12 +1,12 @@
 {
   "format": 1,
-  "migration_version": 2026120301,
-  "schema_sha256": "94fe489049dd0caa00baac1429b79aa688f3e2f149fb1e42d2c05b05a1a92f4f",
+  "migration_version": 2026120501,
+  "schema_sha256": "90247a331fa275a4a484f2db07153649e5ebbe9910aa068824ba57662fbba89e",
   "business_table_count": 80,
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
-      "sha256": "09215ff3e2f2414cba8a3876c95e1ab943cc4e50bb0fc16ec0cfd7eb82d37ead"
+      "sha256": "d03b8f7e90616568e5752f5405d43fe53ae20de5a03dbbd6d8eeb9e57580ebe6"
     },
     {
       "path": "internal/model/admin_setting.go",
@@ -167,6 +167,10 @@
     {
       "path": "sql/migrations/2026120301_usage_summary_indexes.up.sql",
       "sha256": "ef80ffc8d31e643012d3e13f6cb08b86c414c4b31adb9a02d2f9feeff841eea7"
+    },
+    {
+      "path": "sql/migrations/2026120501_account_deletion_intake.up.sql",
+      "sha256": "7e792aef4d4bbd87e5e0601f3e99670f6471116c88b84a35cf83369f3f54922b"
     },
     {
       "path": "sql/schema.sql",
