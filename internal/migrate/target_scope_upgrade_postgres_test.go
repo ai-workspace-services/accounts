@@ -65,6 +65,7 @@ DROP TRIGGER trg_users_set_updated_at ON public.users;
 DROP TRIGGER users_no_delete_trg ON public.users;
 DROP TRIGGER users_no_truncate_trg ON public.users;
 DROP TRIGGER users_deletion_pending_lock ON public.users;
+DROP TRIGGER trg_sessions_set_updated_at ON public.sessions;
 DROP TRIGGER sessions_deletion_pending_lock ON public.sessions;
 DROP TRIGGER bridge_credentials_deletion_pending_lock ON public.bridge_credentials;
 ALTER TABLE public.users ALTER COLUMN email SET NOT NULL;
