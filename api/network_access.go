@@ -588,16 +588,13 @@ func (h *handler) updateNetworkTeamMember(c *gin.Context) {
 		}
 	}
 	if request.Paused != nil {
-		state := &store.AccountQuotaState{AccountUUID: userID, ThrottleState: "normal", SuspendState: "active", ProxyAccessState: "active"}
-		if existing, stateErr := h.store.GetAccountQuotaState(c.Request.Context(), userID); stateErr == nil && existing != nil {
-			state = existing
-		}
+		state, action := "active", "admin.user.proxy.resume"
 		if *request.Paused {
-			state.ProxyAccessState = "paused"
-		} else {
-			state.ProxyAccessState = "active"
+			state, action = "paused", "admin.user.proxy.pause"
 		}
-		if err := h.store.UpsertAccountQuotaState(c.Request.Context(), state); err != nil {
+		audit := &store.AuditLog{Action: action, ActorUUID: actor.ID,
+			Details: auditDetails(userID, "team administrator via team member access", nil, map[string]any{"proxy_access_state": state})}
+		if err := h.store.SetProxyAccessWithAudit(c.Request.Context(), userID, state, audit); err != nil {
 			respondError(c, http.StatusInternalServerError, "member_update_failed", "failed to update member access")
 			return
 		}

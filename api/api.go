@@ -3887,6 +3887,7 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 
 	var req struct {
 		Groups []string `json:"groups"`
+		Reason *string  `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
@@ -3941,6 +3942,11 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "plan_group_requires_plan_id", "managed quota groups must be changed through plan-group operations")
 		return
 	}
+	reason, ok := operationReason(c, req.Reason)
+	if !ok {
+		return
+	}
+	previousGroups := user.Groups
 	sourcePlan := store.SubscriptionSourcePlan(user.Groups)
 	user.Groups = store.WithSubscriptionSourcePlan(store.PreserveRegistrationGroups(user.Groups, normalizeGroups(req.Groups)), sourcePlan)
 	if currentPlanGroup != "" {
@@ -3952,7 +3958,16 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 	if hasTrialBefore {
 		user.Groups = normalizeGroups(append(user.Groups, store.OneTimeTrialQuotaGroup))
 	}
-	if err := h.store.UpdateUser(c.Request.Context(), user); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.groups.update", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, nil, nil)}
+	if err := h.store.UpdateUserGroupsWithAudit(c.Request.Context(), user, previousGroups, audit); err != nil {
+		if errors.Is(err, store.ErrUserGroupsChanged) {
+			respondError(c, http.StatusConflict, "groups_changed", "account groups changed; refresh and review again")
+			return
+		}
+		if errors.Is(err, store.ErrUserProtected) {
+			respondError(c, http.StatusForbidden, "root_protected", "root account groups cannot be modified")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to update user")
 		return
 	}

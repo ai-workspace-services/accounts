@@ -718,7 +718,10 @@ type Store interface {
 	GetUserByID(ctx context.Context, id string) (*User, error)
 	GetUserByName(ctx context.Context, name string) (*User, error)
 	UpdateUser(ctx context.Context, user *User) error
-	SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string) error
+	UpdateUserGroupsWithAudit(ctx context.Context, user *User, expectedGroups []string, audit *AuditLog) error
+	RotateProxyUUIDWithAudit(ctx context.Context, user *User, allowRoot bool, audit *AuditLog) error
+	SetProxyAccessWithAudit(ctx context.Context, id, state string, audit *AuditLog) error
+	SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string, reasons ...string) error
 	CreateAdminPlanGroupPreview(ctx context.Context, preview AdminPlanGroupPreview) ([]AdminPlanGroupChange, error)
 	ApplyAdminPlanGroupBatch(ctx context.Context, batch AdminPlanGroupBatch) (changes []AdminPlanGroupChange, replayed bool, err error)
 

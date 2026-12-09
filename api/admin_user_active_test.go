@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +107,7 @@ func (h *activeHarness) post(t *testing.T, path, token string) *httptest.Respons
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Operation-Reason", "test operation")
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 	return rec
@@ -362,6 +364,7 @@ func TestAdminManagesNonRootUsersAndProtectsRoot(t *testing.T) {
 
 	renewTargetReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users/"+h.target.ID+"/renew-uuid", bytes.NewReader(renewBody))
 	renewTargetReq.Header.Set("Content-Type", "application/json")
+	renewTargetReq.Header.Set("X-Operation-Reason", "test rotation")
 	renewTargetReq.Header.Set("Authorization", "Bearer "+h.adminToken)
 	renewTargetRec := httptest.NewRecorder()
 	h.router.ServeHTTP(renewTargetRec, renewTargetReq)
@@ -378,5 +381,31 @@ func TestAdminManagesNonRootUsersAndProtectsRoot(t *testing.T) {
 	h.router.ServeHTTP(createRec, createReq)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("expected admin creating custom non-root user to succeed, got %d: %s", createRec.Code, createRec.Body.String())
+	}
+}
+
+func TestAdminProxyChangeValidatesReasonAndRecordsAudit(t *testing.T) {
+	h := newActiveHarness(t)
+	path := "/api/auth/admin/users/" + h.target.ID + "/pause"
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"reason":" "}`))
+	req.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing reason: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"reason":"测试 50%"}`))
+	req.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
+	}
+	entries, err := h.store.ListAuditLogs(context.Background(), store.AuditLogFilter{
+		TargetUUID: h.target.ID, ActionPrefix: "admin.user.proxy.pause",
+	})
+	if err != nil || len(entries) != 1 || entries[0].ActorUUID == "" || entries[0].Details["reason"] != "测试 50%" {
+		t.Fatalf("unexpected audit: %+v, %v", entries, err)
 	}
 }
