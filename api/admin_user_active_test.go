@@ -248,14 +248,14 @@ func TestPauseDoesNotBlockLoginOrChangeAccount(t *testing.T) {
 		t.Fatal("pause modified account status")
 	}
 	state, err := h.store.GetAccountQuotaState(context.Background(), h.target.ID)
-	if err != nil || state.ProxyAccessState != "paused" {
+	if err != nil || !state.ProxyPaused() {
 		t.Fatalf("expected paused proxy state: %v", err)
 	}
 	if rec := h.post(t, "/api/auth/admin/users/"+h.target.ID+"/resume", h.adminToken); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
 	state, _ = h.store.GetAccountQuotaState(context.Background(), h.target.ID)
-	if state.ProxyAccessState != "active" {
+	if state.ProxyPaused() {
 		t.Fatal("proxy not resumed")
 	}
 }

@@ -6,20 +6,11 @@ import (
 	"account/internal/store"
 	"context"
 	"errors"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 )
 
-func dualBucketProGateEnabled() bool {
-	raw := strings.TrimSpace(os.Getenv("DUAL_BUCKET_PRO_GATE_ENABLED"))
-	if raw == "" {
-		return false
-	}
-	enabled, err := strconv.ParseBool(raw)
-	return err == nil && enabled
-}
+func dualBucketProGateEnabled() bool { return store.DualBucketProGateEnabled() }
 
 func hasMediaPassthroughEntitlement(user *store.User, packageName string) bool {
 	pkg := strings.ToLower(strings.TrimSpace(packageName))

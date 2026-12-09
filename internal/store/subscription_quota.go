@@ -79,6 +79,7 @@ func (s *memoryStore) changeSubscriptionQuota(id string, previous, target, prevH
 	} else if q.RemainingIncludedQuota > 0 || (dual && q.RemainingHighSpeedQuota > 0) {
 		q.ProxyAccessState = "active"
 	}
+	q.keepOperatorProxyPause()
 	if dual && targetHS == 0 {
 		q.RemainingHighSpeedQuota = 0
 	}

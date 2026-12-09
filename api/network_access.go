@@ -440,7 +440,7 @@ func (h *handler) getNetworkTeam(c *gin.Context) {
 			respondError(c, 503, "quota_unavailable", "failed to load team quota")
 			return
 		}
-		if quota != nil && quota.ProxyAccessState == "paused" {
+		if quota != nil && quota.ProxyPaused() {
 			state = "paused"
 		}
 		profile, profileErr := h.store.GetAccountBillingProfile(c.Request.Context(), user.ID)
@@ -588,13 +588,17 @@ func (h *handler) updateNetworkTeamMember(c *gin.Context) {
 		}
 	}
 	if request.Paused != nil {
-		state, action := "active", "admin.user.proxy.resume"
+		action := "admin.user.proxy.resume"
 		if *request.Paused {
-			state, action = "paused", "admin.user.proxy.pause"
+			action = "admin.user.proxy.pause"
 		}
 		audit := &store.AuditLog{Action: action, ActorUUID: actor.ID,
-			Details: auditDetails(userID, "team administrator via team member access", nil, map[string]any{"proxy_access_state": state})}
-		if err := h.store.SetProxyAccessWithAudit(c.Request.Context(), userID, state, audit); err != nil {
+			Details: auditDetails(userID, "team administrator via team member access", nil, nil)}
+		if err := h.store.SetOperatorProxyPause(c.Request.Context(), userID, *request.Paused, audit); err != nil {
+			if errors.Is(err, store.ErrProxyQuotaExhausted) {
+				respondError(c, http.StatusConflict, "quota_exhausted", "proxy access is paused by exhausted quota; reset or adjust quota to restore access")
+				return
+			}
 			respondError(c, http.StatusInternalServerError, "member_update_failed", "failed to update member access")
 			return
 		}

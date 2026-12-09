@@ -84,6 +84,7 @@ func (s *memoryStore) ResetFreeQuotaPeriod(ctx context.Context, id string, start
 	} else if q.ProxyAccessState == "" {
 		q.ProxyAccessState = "active"
 	}
+	q.keepOperatorProxyPause()
 	q.PeriodStart = &start
 	q.PeriodEnd = &end
 	q.EffectiveAt = now
