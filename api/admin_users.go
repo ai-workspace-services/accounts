@@ -202,6 +202,10 @@ func (h *handler) resumeUser(c *gin.Context) {
 
 	audit := &store.AuditLog{Action: "admin.user.proxy.resume", ActorUUID: actor.ID, Details: auditDetails(user.ID, "reason omitted by caller", nil, nil)}
 	if err := h.store.SetOperatorProxyPause(c.Request.Context(), user.ID, false, audit); err != nil {
+		if errors.Is(err, store.ErrProxyQuotaExhausted) {
+			respondError(c, http.StatusConflict, "quota_exhausted", "proxy access is paused by exhausted quota; reset or adjust quota to restore access")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to resume proxy access")
 		return
 	}

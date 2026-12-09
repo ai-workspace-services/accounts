@@ -722,7 +722,6 @@ type Store interface {
 	UpdateUser(ctx context.Context, user *User) error
 	UpdateUserGroupsWithAudit(ctx context.Context, user *User, expectedGroups []string, audit *AuditLog) error
 	RotateProxyUUIDWithAudit(ctx context.Context, user *User, allowRoot bool, audit *AuditLog) error
-	SetProxyAccessWithAudit(ctx context.Context, id, state string, audit *AuditLog) error
 	SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string, reasons ...string) error
 	CreateAdminPlanGroupPreview(ctx context.Context, preview AdminPlanGroupPreview) ([]AdminPlanGroupChange, error)
 	ApplyAdminPlanGroupBatch(ctx context.Context, batch AdminPlanGroupBatch) (changes []AdminPlanGroupChange, replayed bool, err error)
@@ -1567,6 +1566,7 @@ func (s *memoryStore) ApplyAdminPlanGroupBatch(ctx context.Context, batch AdminP
 			} else if quota.RemainingIncludedQuota > 0 || quota.RemainingHighSpeedQuota > 0 || strings.EqualFold(strings.TrimSpace(change.PackageName), "unlimited") || strings.EqualFold(strings.TrimSpace(change.PackageName), "custom") {
 				quota.ProxyAccessState = "active"
 			}
+			quota.keepOperatorProxyPause()
 			quota.EffectiveAt = time.Now().UTC()
 		}
 		if change.SubscriptionRecord != nil {

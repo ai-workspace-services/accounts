@@ -520,12 +520,7 @@ func (s *memoryStore) UpsertAccountQuotaState(ctx context.Context, state *Accoun
 	if current := s.accountQuotaStates[strings.TrimSpace(copy.AccountUUID)]; current != nil {
 		copy.OperatorPaused = current.OperatorPaused
 	}
-	if copy.ProxyAccessState != "paused" {
-		copy.QuotaExhaustedPause = false
-	}
-	if copy.OperatorPaused {
-		copy.ProxyAccessState = "paused"
-	}
+	copy.keepOperatorProxyPause()
 	s.accountQuotaStates[strings.TrimSpace(copy.AccountUUID)] = copy
 	return nil
 }

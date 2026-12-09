@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+var ErrProxyQuotaExhausted = errors.New("proxy access paused by exhausted quota")
+
 func DualBucketProGateEnabled() bool {
 	enabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("DUAL_BUCKET_PRO_GATE_ENABLED")))
 	return enabled
@@ -17,6 +19,15 @@ func DualBucketProGateEnabled() bool {
 
 func (q *AccountQuotaState) ProxyPaused() bool {
 	return q != nil && (q.OperatorPaused || q.ProxyAccessState == "paused")
+}
+
+func (q *AccountQuotaState) keepOperatorProxyPause() {
+	if q.ProxyAccessState != "paused" {
+		q.QuotaExhaustedPause = false
+	}
+	if q.OperatorPaused {
+		q.ProxyAccessState = "paused"
+	}
 }
 
 func (s *postgresStore) SetOperatorProxyPause(ctx context.Context, id string, paused bool, audit *AuditLog) error {
@@ -35,6 +46,9 @@ func (s *postgresStore) SetOperatorProxyPause(ctx context.Context, id string, pa
 		FROM account_quota_states WHERE account_uuid=$1 FOR UPDATE`, id).Scan(&before, &quotaPaused, &state)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if !paused && !before && quotaPaused {
+		return ErrProxyQuotaExhausted
 	}
 	// An explicit, audited resume can clear a legacy pause. A known quota
 	// block is lifted only by quota reconciliation.
@@ -79,6 +93,9 @@ func (s *memoryStore) SetOperatorProxyPause(ctx context.Context, id string, paus
 			q.RemainingHighSpeedQuota = profile.HighSpeedQuotaBytes
 		}
 		s.accountQuotaStates[id] = q
+	}
+	if !paused && !q.OperatorPaused && q.QuotaExhaustedPause {
+		return ErrProxyQuotaExhausted
 	}
 	next := q.ProxyAccessState
 	if paused {

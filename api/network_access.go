@@ -595,6 +595,10 @@ func (h *handler) updateNetworkTeamMember(c *gin.Context) {
 		audit := &store.AuditLog{Action: action, ActorUUID: actor.ID,
 			Details: auditDetails(userID, "team administrator via team member access", nil, nil)}
 		if err := h.store.SetOperatorProxyPause(c.Request.Context(), userID, *request.Paused, audit); err != nil {
+			if errors.Is(err, store.ErrProxyQuotaExhausted) {
+				respondError(c, http.StatusConflict, "quota_exhausted", "proxy access is paused by exhausted quota; reset or adjust quota to restore access")
+				return
+			}
 			respondError(c, http.StatusInternalServerError, "member_update_failed", "failed to update member access")
 			return
 		}
