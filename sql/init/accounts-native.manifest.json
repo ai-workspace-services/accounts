@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "migration_version": 2026120501,
-  "schema_sha256": "90247a331fa275a4a484f2db07153649e5ebbe9910aa068824ba57662fbba89e",
+  "migration_version": 2026120901,
+  "schema_sha256": "4a99f7dffa08d296ac637b505287bc6cf2a8b80aa4b2202721aa4bbc0c5ce4aa",
   "business_table_count": 80,
   "source_files": [
     {
@@ -171,6 +171,10 @@
     {
       "path": "sql/migrations/2026120501_account_deletion_intake.up.sql",
       "sha256": "7e792aef4d4bbd87e5e0601f3e99670f6471116c88b84a35cf83369f3f54922b"
+    },
+    {
+      "path": "sql/migrations/2026120901_proxy_pause_provenance.up.sql",
+      "sha256": "96301b555def0b4c7bfb1e91fabea1e23c6058e258459a40dc33dd80696fb7be"
     },
     {
       "path": "sql/schema.sql",

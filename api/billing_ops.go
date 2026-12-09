@@ -273,14 +273,17 @@ func (h *handler) adminGetBillingAccount(c *gin.Context) {
 		return
 	}
 
+	accessState, accessReason := networkAccessPresentation(user, profile, quota)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"user":               sanitizeUser(user, nil),
-		"billingProfile":     profile,
-		"quotaState":         quota,
-		"subscriptions":      sanitizedSubs,
-		"subscriptionRecord": record,
-		"ledger":             ledger,
+		"user":                sanitizeUser(user, nil),
+		"billingProfile":      profile,
+		"quotaState":          quota,
+		"networkAccessState":  accessState,
+		"networkAccessReason": accessReason,
+		"subscriptions":       sanitizedSubs,
+		"subscriptionRecord":  record,
+		"ledger":              ledger,
 	})
 }
 

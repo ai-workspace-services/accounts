@@ -131,7 +131,9 @@
       {"generated": false,"name": "arrears_since","nullable": true,"type": "timestamp with time zone"},
       {"generated": false,"name": "period_start","nullable": true,"type": "timestamp with time zone"},
       {"generated": false,"name": "period_end","nullable": true,"type": "timestamp with time zone"},
-      {"generated": false,"name": "remaining_high_speed_quota","nullable": false,"type": "bigint"}
+      {"generated": false,"name": "remaining_high_speed_quota","nullable": false,"type": "bigint"},
+      {"generated": false,"name": "operator_paused","nullable": false,"type": "boolean"},
+      {"generated": false,"name": "quota_exhausted_pause","nullable": false,"type": "boolean"}
     ],
     "primary_key": ["account_uuid"],
     "foreign_keys": [{"columns": ["account_uuid"],"parent": "users","parent_columns": ["uuid"]}]

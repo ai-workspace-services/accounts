@@ -137,6 +137,9 @@ func (h *handler) buildWhitelistGroupPayload(ctx context.Context) (whitelistGrou
 			member.RemainingIncludedQuota = state.RemainingIncludedQuota
 			if strings.TrimSpace(state.ProxyAccessState) != "" {
 				member.ProxyAccessState = state.ProxyAccessState
+				if state.ProxyPaused() {
+					member.ProxyAccessState = "paused"
+				}
 			}
 		}
 		member.HasPaidSubscription = h.hasActiveCommercialEntitlement(ctx, u)

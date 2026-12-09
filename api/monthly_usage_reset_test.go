@@ -58,26 +58,33 @@ func TestResetMonthlyUsageRoleEmailAndFinancialState(t *testing.T) {
 
 func TestResetMonthlyUsageRestoresProxyAuthorization(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		remaining int64
-		blocked   bool
+		name                               string
+		remaining                          int64
+		quotaPause, operatorPause, blocked bool
 	}{
-		{name: "exhausted quota"},
+		{name: "quota exhausted with a positive shadow bucket", quotaPause: true},
+		{name: "manual pause while quota exhausted", quotaPause: true, operatorPause: true, blocked: true},
+		{name: "legacy exhausted pause remains unknown", blocked: true},
 		{name: "paused with quota remaining", remaining: 10, blocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			router, st, token, target := opsHarness(t)
 			ctx := context.Background()
 			if err := st.UpsertAccountBillingProfile(ctx, &store.AccountBillingProfile{
-				AccountUUID: target.ID, PackageName: "plus", IncludedQuotaBytes: 100,
+				AccountUUID: target.ID, PackageName: "plus", IncludedQuotaBytes: 100, HighSpeedQuotaBytes: 50,
 			}); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{
-				AccountUUID: target.ID, RemainingIncludedQuota: tc.remaining,
+				AccountUUID: target.ID, RemainingIncludedQuota: tc.remaining, RemainingHighSpeedQuota: 50, QuotaExhaustedPause: tc.quotaPause,
 				SuspendState: "active", ProxyAccessState: "paused",
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.operatorPause {
+				if err := st.SetOperatorProxyPause(ctx, target.ID, true, &store.AuditLog{Action: "admin.user.proxy.pause", Details: map[string]any{"target_uuid": target.ID}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			w := opsPost(t, router, token, "/api/auth/admin/billing/accounts/"+target.ID+"/reset-monthly-usage",
 				map[string]string{"email": target.Email, "reason": "support correction"})

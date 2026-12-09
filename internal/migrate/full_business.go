@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const FullBusinessVersion = 2026120501
+const FullBusinessVersion = 2026120901
 const FullBusinessBillingSHA256 = "a7133f3ef2ea9013a055cfd1442a7488d2b837f289e0f5d9b61624d4fde9bc53"
 const fullBusinessBatch = 1000
 
@@ -659,6 +659,11 @@ func validateBusinessTargetCatalog(ctx context.Context, tx *sql.Tx, name string,
 // These nullable fields were introduced by 2026091301. An older source that
 // never had the columns has no values to preserve; use that migration's NULL
 // defaults without changing subscriptions, quota, ledger or existing fields.
+func absentProxyPauseProvenance(table string, column businessColumn) bool {
+	return table == "account_quota_states" && column.Type == "boolean" &&
+		(column.Name == "operator_paused" || column.Name == "quota_exhausted_pause")
+}
+
 func absentNativeUserMetadata(c businessColumn) bool {
 	switch c.Name {
 	case "subscription_valid_from", "subscription_valid_until", "last_active_at", "archived_at":
@@ -700,7 +705,7 @@ func validateBusinessSourceColumns(name string, source []ColumnDefinition, targe
 		delete(expected, c.Name)
 	}
 	for key, column := range expected {
-		if absentBlacklistUUID(name, column) {
+		if absentBlacklistUUID(name, column) || absentProxyPauseProvenance(name, column) {
 			continue
 		}
 		if name == "finance_invoices" && absentNativeInvoicePeriod(column) && absentNativeInvoicePeriod(expected["service_period_start"]) && absentNativeInvoicePeriod(expected["service_period_end"]) {
@@ -840,6 +845,10 @@ func projectBusinessRow(name string, row rawRow, source []ColumnDefinition, tabl
 	}
 	for _, c := range table.Columns {
 		if _, ok := row[c.Name]; !ok {
+			if absentProxyPauseProvenance(name, c) {
+				row[c.Name] = json.RawMessage("false")
+				continue
+			}
 			if absentBlacklistUUID(name, c) {
 				var email string
 				if json.Unmarshal(row["email"], &email) != nil || bytes.Equal(row["email"], []byte("null")) {

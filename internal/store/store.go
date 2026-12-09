@@ -642,8 +642,10 @@ type AccountQuotaState struct {
 	// separate from SuspendState, which is owned by billing dunning, so an
 	// operator can pause or resume proxy traffic without changing login or
 	// accidentally clearing an arrears suspension.
-	ProxyAccessState  string     `json:"proxyAccessState"`
-	LastRatedBucketAt *time.Time `json:"lastRatedBucketAt"`
+	ProxyAccessState    string     `json:"proxyAccessState"`
+	OperatorPaused      bool       `json:"-"`
+	QuotaExhaustedPause bool       `json:"-"`
+	LastRatedBucketAt   *time.Time `json:"lastRatedBucketAt"`
 	// PeriodStart/PeriodEnd bound the current quota grant (the billing
 	// period RemainingIncludedQuota was reset for). Written by entitlement
 	// sync on grant/reset; nil until the first reset writes them.
@@ -819,6 +821,7 @@ type Store interface {
 	ListBillingLedgerByAccount(ctx context.Context, accountUUID string, limit int) ([]BillingLedgerEntry, error)
 	UpsertAccountQuotaState(ctx context.Context, state *AccountQuotaState) error
 	GetAccountQuotaState(ctx context.Context, accountUUID string) (*AccountQuotaState, error)
+	SetOperatorProxyPause(ctx context.Context, id string, paused bool, audit *AuditLog) error
 	ResetMonthlyUsage(ctx context.Context, id, actor, email, reason string, now time.Time) (*AccountQuotaState, error)
 	ResetFreeQuotaPeriod(ctx context.Context, accountUUID string, start, end, now time.Time) error
 	// ListSuspendedAccountUUIDs returns the set of accounts currently

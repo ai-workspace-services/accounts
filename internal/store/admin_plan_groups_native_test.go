@@ -82,6 +82,7 @@ func TestAdminPlanGroupsNativeSchema(t *testing.T) {
 	exhausted := *quota
 	exhausted.RemainingIncludedQuota = 0
 	exhausted.ProxyAccessState = "paused"
+	exhausted.QuotaExhaustedPause = true
 	if err = st.UpsertAccountQuotaState(ctx, &exhausted); err != nil {
 		t.Fatal(err)
 	}

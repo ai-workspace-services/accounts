@@ -3804,7 +3804,7 @@ func (h *handler) listUsers(c *gin.Context) {
 			return
 		}
 		payload["proxyAccessState"] = "active"
-		if quota != nil && quota.ProxyAccessState == "paused" {
+		if quota != nil && quota.ProxyPaused() {
 			payload["proxyAccessState"] = "paused"
 		}
 		payload["temporaryUnlimited"] = store.HasSubscriptionUnlimitedOverride(&u, time.Now())
