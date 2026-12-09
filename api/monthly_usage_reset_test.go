@@ -55,3 +55,39 @@ func TestResetMonthlyUsageRoleEmailAndFinancialState(t *testing.T) {
 		})
 	}
 }
+
+func TestResetMonthlyUsageRestoresProxyAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining int64
+		blocked   bool
+	}{
+		{name: "exhausted quota"},
+		{name: "paused with quota remaining", remaining: 10, blocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, st, token, target := opsHarness(t)
+			ctx := context.Background()
+			if err := st.UpsertAccountBillingProfile(ctx, &store.AccountBillingProfile{
+				AccountUUID: target.ID, PackageName: "plus", IncludedQuotaBytes: 100,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{
+				AccountUUID: target.ID, RemainingIncludedQuota: tc.remaining,
+				SuspendState: "active", ProxyAccessState: "paused",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			w := opsPost(t, router, token, "/api/auth/admin/billing/accounts/"+target.ID+"/reset-monthly-usage",
+				map[string]string{"email": target.Email, "reason": "support correction"})
+			if w.Code != 200 {
+				t.Fatalf("reset: %d %s", w.Code, w.Body.String())
+			}
+			blocked, err := st.ListProxyBlockedAccountUUIDs(ctx)
+			if err != nil || blocked[target.ID] != tc.blocked {
+				t.Fatalf("proxy blocked = %v, want %v, err = %v", blocked[target.ID], tc.blocked, err)
+			}
+		})
+	}
+}
