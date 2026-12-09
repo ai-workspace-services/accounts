@@ -84,7 +84,10 @@ func (s *memoryStore) ListAuditLogs(ctx context.Context, filter AuditLogFilter) 
 			continue
 		}
 		if target != "" {
-			value, _ := entry.Details["target_uuid"].(string)
+			value, ok := entry.Details["target_uuid"].(string)
+			if !ok {
+				value, _ = entry.Details["targetAccountUuid"].(string)
+			}
 			if value != target {
 				continue
 			}

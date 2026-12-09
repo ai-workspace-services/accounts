@@ -2207,7 +2207,6 @@ func buildCORSConfig(logger *slog.Logger, serverCfg config.Server, st store.Stor
 			"Accept",
 			"Origin",
 			"X-Requested-With",
-			"X-Operation-Reason",
 			"Cookie",
 		},
 		ExposeHeaders: []string{

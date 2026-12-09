@@ -53,7 +53,7 @@ func activeStateAudit(id, actor string, before, active bool) *AuditLog {
 	if active {
 		action = "account.user.activated"
 	}
-	return &AuditLog{UUID: uuid.NewString(), Action: action, ActorUUID: actor, CreatedAt: time.Now().UTC(), Details: map[string]any{"targetAccountUuid": id, "before": map[string]any{"active": before}, "after": map[string]any{"active": active}, "method": "administrator"}}
+	return &AuditLog{UUID: uuid.NewString(), Action: action, ActorUUID: actor, CreatedAt: time.Now().UTC(), Details: map[string]any{"targetAccountUuid": id, "target_uuid": id, "before": map[string]any{"active": before}, "after": map[string]any{"active": active}, "method": "administrator"}}
 }
 
 func reactivatedAccountAudit(id, actor, transitionID string, beforeActive bool, fromState string, at time.Time) *AuditLog {

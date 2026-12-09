@@ -92,7 +92,7 @@ func (s *postgresStore) ListAuditLogs(ctx context.Context, filter AuditLogFilter
 	// "everything ever done to this account" is a details lookup.
 	if target := strings.TrimSpace(filter.TargetUUID); target != "" {
 		args = append(args, target)
-		conditions = append(conditions, fmt.Sprintf("details->>'target_uuid' = $%d", len(args)))
+		conditions = append(conditions, fmt.Sprintf("(details->>'target_uuid' = $%[1]d OR (details->>'target_uuid' IS NULL AND details->>'targetAccountUuid' = $%[1]d))", len(args)))
 	}
 
 	query := `SELECT uuid, action, COALESCE(actor_uuid::text, ''), details, created_at FROM audit_logs`

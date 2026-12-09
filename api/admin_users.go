@@ -170,7 +170,7 @@ func (h *handler) pauseUser(c *gin.Context) {
 		return
 	}
 
-	reason, ok := requireOperationReason(c)
+	reason, ok := readAccessOperationReason(c)
 	if !ok {
 		return
 	}
@@ -205,7 +205,7 @@ func (h *handler) resumeUser(c *gin.Context) {
 		return
 	}
 
-	reason, ok := requireOperationReason(c)
+	reason, ok := readAccessOperationReason(c)
 	if !ok {
 		return
 	}
@@ -242,7 +242,7 @@ func (h *handler) setUserActive(c *gin.Context, active bool, actor *store.User) 
 		return
 	}
 
-	reason, ok := requireOperationReason(c)
+	reason, ok := readAccessOperationReason(c)
 	if !ok {
 		return
 	}
@@ -362,8 +362,10 @@ func (h *handler) renewProxyUUID(c *gin.Context) {
 
 	userID := c.Param("userId")
 	var req struct {
-		ExpiresInDays int    `json:"expires_in_days"`
-		ExpiresAt     string `json:"expires_at"`
+		ExpiresInDays int     `json:"expires_in_days"`
+		ExpiresAt     string  `json:"expires_at"`
+		Reason        *string `json:"reason"`
+		RequestID     string  `json:"requestId"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
@@ -383,11 +385,10 @@ func (h *handler) renewProxyUUID(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "root_protected", "root account proxy UUID cannot be modified")
 		return
 	}
-	reason, ok := requireOperationReason(c)
+	reason, ok := operationReason(c, req.Reason)
 	if !ok {
 		return
 	}
-	previousExpiry := user.ProxyUUIDExpiresAt
 	if req.ExpiresAt != "" {
 		t, err := time.Parse("2006-01-02", req.ExpiresAt)
 		if err != nil {
@@ -411,13 +412,24 @@ func (h *handler) renewProxyUUID(c *gin.Context) {
 	// This rotates the network credential only. users.uuid remains immutable.
 	user.ProxyUUID = credentialID.String()
 
-	audit := &store.AuditLog{Action: "admin.user.proxy.rotate", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, map[string]any{"expires_at": previousExpiry}, map[string]any{"expires_at": user.ProxyUUIDExpiresAt})}
-	if err := h.store.UpdateUserWithAudit(c.Request.Context(), user, audit); err != nil {
-		respondError(c, http.StatusInternalServerError, "update_failed", "failed to renew proxy UUID")
-		return
+	audit := &store.AuditLog{Action: "admin.user.proxy.rotate", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, nil, nil)}
+	if req.RequestID != "" {
+		if _, err := uuid.Parse(req.RequestID); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_request_id", "requestId must be a UUID")
+			return
+		}
+		audit.Details["request_id"] = req.RequestID
 	}
-	if err := h.syncRotatedCredentialUUIDs(c.Request.Context(), user.ID, user.ProxyUUID); err != nil {
-		respondError(c, http.StatusInternalServerError, "credential_update_failed", "failed to align tenant bridge credentials")
+	if err := h.store.RotateProxyUUIDWithAudit(c.Request.Context(), user, h.isRootAccount(actor), audit); err != nil {
+		if errors.Is(err, store.ErrProxyRotationAlreadyApplied) {
+			respondError(c, http.StatusConflict, "rotation_already_applied", "rotation already applied; refresh the account")
+			return
+		}
+		if errors.Is(err, store.ErrUserProtected) {
+			respondError(c, http.StatusForbidden, "root_protected", "root account proxy UUID cannot be modified")
+			return
+		}
+		respondError(c, http.StatusInternalServerError, "update_failed", "failed to renew proxy UUID")
 		return
 	}
 

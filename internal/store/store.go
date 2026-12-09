@@ -718,7 +718,8 @@ type Store interface {
 	GetUserByID(ctx context.Context, id string) (*User, error)
 	GetUserByName(ctx context.Context, name string) (*User, error)
 	UpdateUser(ctx context.Context, user *User) error
-	UpdateUserWithAudit(ctx context.Context, user *User, audit *AuditLog) error
+	UpdateUserGroupsWithAudit(ctx context.Context, user *User, expectedGroups []string, audit *AuditLog) error
+	RotateProxyUUIDWithAudit(ctx context.Context, user *User, allowRoot bool, audit *AuditLog) error
 	SetProxyAccessWithAudit(ctx context.Context, id, state string, audit *AuditLog) error
 	SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string, reasons ...string) error
 	CreateAdminPlanGroupPreview(ctx context.Context, preview AdminPlanGroupPreview) ([]AdminPlanGroupChange, error)
@@ -1258,10 +1259,6 @@ func (s *memoryStore) GetUserByName(ctx context.Context, name string) (*User, er
 
 // UpdateUser replaces the persisted user representation in memory.
 func (s *memoryStore) UpdateUser(ctx context.Context, user *User) error {
-	return s.UpdateUserWithAudit(ctx, user, nil)
-}
-
-func (s *memoryStore) UpdateUserWithAudit(ctx context.Context, user *User, audit *AuditLog) error {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1351,11 +1348,6 @@ func (s *memoryStore) UpdateUserWithAudit(ctx context.Context, user *User, audit
 	}
 
 	assignUser(user, &updated)
-	if audit != nil {
-		audit.UUID = uuid.NewString()
-		audit.CreatedAt = time.Now().UTC()
-		s.auditLogs = append(s.auditLogs, cloneAuditLog(audit))
-	}
 	return nil
 }
 

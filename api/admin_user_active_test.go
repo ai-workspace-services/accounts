@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -383,10 +384,10 @@ func TestAdminManagesNonRootUsersAndProtectsRoot(t *testing.T) {
 	}
 }
 
-func TestAdminProxyChangeRequiresReasonAndRecordsAudit(t *testing.T) {
+func TestAdminProxyChangeValidatesReasonAndRecordsAudit(t *testing.T) {
 	h := newActiveHarness(t)
 	path := "/api/auth/admin/users/" + h.target.ID + "/pause"
-	req := httptest.NewRequest(http.MethodPost, path, nil)
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"reason":" "}`))
 	req.Header.Set("Authorization", "Bearer "+h.adminToken)
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
@@ -394,9 +395,8 @@ func TestAdminProxyChangeRequiresReasonAndRecordsAudit(t *testing.T) {
 		t.Fatalf("missing reason: %d %s", rec.Code, rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, path, nil)
+	req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"reason":"测试 50%"}`))
 	req.Header.Set("Authorization", "Bearer "+h.adminToken)
-	req.Header.Set("X-Operation-Reason", "%E6%B5%8B%E8%AF%95")
 	rec = httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -405,7 +405,7 @@ func TestAdminProxyChangeRequiresReasonAndRecordsAudit(t *testing.T) {
 	entries, err := h.store.ListAuditLogs(context.Background(), store.AuditLogFilter{
 		TargetUUID: h.target.ID, ActionPrefix: "admin.user.proxy.pause",
 	})
-	if err != nil || len(entries) != 1 || entries[0].ActorUUID == "" || entries[0].Details["reason"] != "测试" {
+	if err != nil || len(entries) != 1 || entries[0].ActorUUID == "" || entries[0].Details["reason"] != "测试 50%" {
 		t.Fatalf("unexpected audit: %+v, %v", entries, err)
 	}
 }
