@@ -3941,6 +3941,11 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "plan_group_requires_plan_id", "managed quota groups must be changed through plan-group operations")
 		return
 	}
+	reason, ok := requireOperationReason(c)
+	if !ok {
+		return
+	}
+	previousGroups := user.Groups
 	sourcePlan := store.SubscriptionSourcePlan(user.Groups)
 	user.Groups = store.WithSubscriptionSourcePlan(store.PreserveRegistrationGroups(user.Groups, normalizeGroups(req.Groups)), sourcePlan)
 	if currentPlanGroup != "" {
@@ -3952,7 +3957,8 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 	if hasTrialBefore {
 		user.Groups = normalizeGroups(append(user.Groups, store.OneTimeTrialQuotaGroup))
 	}
-	if err := h.store.UpdateUser(c.Request.Context(), user); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.groups.update", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, map[string]any{"groups": previousGroups}, map[string]any{"groups": user.Groups})}
+	if err := h.store.UpdateUserWithAudit(c.Request.Context(), user, audit); err != nil {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to update user")
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -69,6 +70,15 @@ func requireReason(c *gin.Context, reason string) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+func requireOperationReason(c *gin.Context) (string, bool) {
+	reason, err := url.PathUnescape(c.GetHeader("X-Operation-Reason"))
+	if err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_reason", "invalid operation reason encoding")
+		return "", false
+	}
+	return requireReason(c, reason)
 }
 
 // adminListAuditLogs serves the audit trail. Read-only, so it takes the read

@@ -483,6 +483,10 @@ func scanUser(row rowScanner) (*User, error) {
 }
 
 func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
+	return s.UpdateUserWithAudit(ctx, user, nil)
+}
+
+func (s *postgresStore) UpdateUserWithAudit(ctx context.Context, user *User, audit *AuditLog) error {
 	normalizedName := strings.TrimSpace(user.Name)
 	if normalizedName == "" {
 		return ErrInvalidName
@@ -647,7 +651,7 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 
 	queryRow := s.db.QueryRowContext
 	var tx *sql.Tx
-	if groupsArg >= 0 {
+	if groupsArg >= 0 || audit != nil {
 		// Grant mutations lock this same row. Read their latest state while
 		// holding the lock so a stale user update cannot undo a grant change.
 		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -655,17 +659,19 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 			return err
 		}
 		defer tx.Rollback()
-		var currentGroups []byte
-		err = tx.QueryRowContext(ctx, "SELECT groups FROM users WHERE uuid = $1 FOR UPDATE", user.ID).Scan(&currentGroups)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrUserNotFound
-		}
-		if err != nil {
-			return err
-		}
-		args[groupsArg], err = encodeStringSlice(PreserveAgentFreeGrantGroups(decodeStringSlice(currentGroups), user.Groups))
-		if err != nil {
-			return err
+		if groupsArg >= 0 {
+			var currentGroups []byte
+			err = tx.QueryRowContext(ctx, "SELECT groups FROM users WHERE uuid = $1 FOR UPDATE", user.ID).Scan(&currentGroups)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrUserNotFound
+			}
+			if err != nil {
+				return err
+			}
+			args[groupsArg], err = encodeStringSlice(PreserveAgentFreeGrantGroups(decodeStringSlice(currentGroups), user.Groups))
+			if err != nil {
+				return err
+			}
 		}
 		queryRow = tx.QueryRowContext
 	}
@@ -691,6 +697,11 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 		return err
 	}
 
+	if audit != nil {
+		if err := insertAuditLog(ctx, tx, audit); err != nil {
+			return err
+		}
+	}
 	if tx != nil {
 		if err := tx.Commit(); err != nil {
 			return err

@@ -150,7 +150,8 @@ func (h *handler) createCustomUser(c *gin.Context) {
 }
 
 func (h *handler) pauseUser(c *gin.Context) {
-	if _, ok := h.requireAdminPermission(c, permissionAdminUsersPause); !ok {
+	actor, ok := h.requireAdminPermission(c, permissionAdminUsersPause)
+	if !ok {
 		return
 	}
 
@@ -169,12 +170,13 @@ func (h *handler) pauseUser(c *gin.Context) {
 		return
 	}
 
-	state := &store.AccountQuotaState{AccountUUID: user.ID, ThrottleState: "normal", SuspendState: "active", ProxyAccessState: "paused"}
-	if existing, err := h.store.GetAccountQuotaState(c.Request.Context(), user.ID); err == nil && existing != nil {
-		state = existing
-		state.ProxyAccessState = "paused"
+	reason, ok := requireOperationReason(c)
+	if !ok {
+		return
 	}
-	if err := h.store.UpsertAccountQuotaState(c.Request.Context(), state); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.proxy.pause", ActorUUID: actor.ID,
+		Details: auditDetails(user.ID, reason, nil, map[string]any{"proxy_access_state": "paused"})}
+	if err := h.store.SetProxyAccessWithAudit(c.Request.Context(), user.ID, "paused", audit); err != nil {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to pause proxy access")
 		return
 	}
@@ -183,7 +185,8 @@ func (h *handler) pauseUser(c *gin.Context) {
 }
 
 func (h *handler) resumeUser(c *gin.Context) {
-	if _, ok := h.requireAdminPermission(c, permissionAdminUsersResume); !ok {
+	actor, ok := h.requireAdminPermission(c, permissionAdminUsersResume)
+	if !ok {
 		return
 	}
 
@@ -202,12 +205,13 @@ func (h *handler) resumeUser(c *gin.Context) {
 		return
 	}
 
-	state := &store.AccountQuotaState{AccountUUID: user.ID, ThrottleState: "normal", SuspendState: "active", ProxyAccessState: "active"}
-	if existing, err := h.store.GetAccountQuotaState(c.Request.Context(), user.ID); err == nil && existing != nil {
-		state = existing
-		state.ProxyAccessState = "active"
+	reason, ok := requireOperationReason(c)
+	if !ok {
+		return
 	}
-	if err := h.store.UpsertAccountQuotaState(c.Request.Context(), state); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.proxy.resume", ActorUUID: actor.ID,
+		Details: auditDetails(user.ID, reason, nil, map[string]any{"proxy_access_state": "active"})}
+	if err := h.store.SetProxyAccessWithAudit(c.Request.Context(), user.ID, "active", audit); err != nil {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to resume proxy access")
 		return
 	}
@@ -238,8 +242,12 @@ func (h *handler) setUserActive(c *gin.Context, active bool, actor *store.User) 
 		return
 	}
 
+	reason, ok := requireOperationReason(c)
+	if !ok {
+		return
+	}
 	wasArchived := user.ArchivedAt != nil
-	if err := h.store.SetUserActiveWithAudit(c.Request.Context(), user.ID, active, actor.ID); err != nil {
+	if err := h.store.SetUserActiveWithAudit(c.Request.Context(), user.ID, active, actor.ID, reason); err != nil {
 		if errors.Is(err, store.ErrAccountDeletionPending) {
 			respondError(c, http.StatusConflict, "account_deletion_pending", "account deletion is pending")
 			return
@@ -375,6 +383,11 @@ func (h *handler) renewProxyUUID(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "root_protected", "root account proxy UUID cannot be modified")
 		return
 	}
+	reason, ok := requireOperationReason(c)
+	if !ok {
+		return
+	}
+	previousExpiry := user.ProxyUUIDExpiresAt
 	if req.ExpiresAt != "" {
 		t, err := time.Parse("2006-01-02", req.ExpiresAt)
 		if err != nil {
@@ -398,7 +411,8 @@ func (h *handler) renewProxyUUID(c *gin.Context) {
 	// This rotates the network credential only. users.uuid remains immutable.
 	user.ProxyUUID = credentialID.String()
 
-	if err := h.store.UpdateUser(c.Request.Context(), user); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.proxy.rotate", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, map[string]any{"expires_at": previousExpiry}, map[string]any{"expires_at": user.ProxyUUIDExpiresAt})}
+	if err := h.store.UpdateUserWithAudit(c.Request.Context(), user, audit); err != nil {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to renew proxy UUID")
 		return
 	}
