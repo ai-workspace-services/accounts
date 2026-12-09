@@ -170,7 +170,11 @@ func (h *handler) pauseUser(c *gin.Context) {
 		return
 	}
 
-	audit := &store.AuditLog{Action: "admin.user.proxy.pause", ActorUUID: actor.ID, Details: auditDetails(user.ID, "reason omitted by caller", nil, nil)}
+	reason, ok := readAccessOperationReason(c)
+	if !ok {
+		return
+	}
+	audit := &store.AuditLog{Action: "admin.user.proxy.pause", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, nil, nil)}
 	if err := h.store.SetOperatorProxyPause(c.Request.Context(), user.ID, true, audit); err != nil {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to pause proxy access")
 		return
