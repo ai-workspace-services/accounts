@@ -17,13 +17,13 @@ func TestProxyAccessAuditFailureRollsBack(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectExec("SELECT pg_advisory_xact_lock").WithArgs("target").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT proxy_access_state").WithArgs("target").
-		WillReturnRows(sqlmock.NewRows([]string{"proxy_access_state"}).AddRow("active"))
-	mock.ExpectExec("INSERT INTO account_quota_states").WithArgs("target", "paused").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT operator_paused").WithArgs("target").
+		WillReturnRows(sqlmock.NewRows([]string{"operator_paused", "quota_exhausted_pause", "proxy_access_state"}).AddRow(false, false, "active"))
+	mock.ExpectExec("INSERT INTO account_quota_states").WithArgs("target", true, "paused").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("INSERT INTO audit_logs").WillReturnError(errors.New("audit unavailable"))
 	mock.ExpectRollback()
 
-	err = (&postgresStore{db: db}).SetProxyAccessWithAudit(context.Background(), "target", "paused", &AuditLog{
+	err = (&postgresStore{db: db}).SetOperatorProxyPause(context.Background(), "target", true, &AuditLog{
 		Action: "admin.user.proxy.pause", ActorUUID: "actor",
 		Details: map[string]any{"target_uuid": "target", "reason": "test"},
 	})
