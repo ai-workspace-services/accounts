@@ -19,14 +19,14 @@ VALUES
    '{"family":"whitelist","tier_rank":0,"internal_only":true,"quota_cycle":"natural_month","allowed_pools":["Media-Pool"],"fast_lane":{"mode":"none"},"dunning":{"policy":"none","grace_days":3},"description":"白名单免费用户默认仅开放基础共享节点（Media-Pool），月度免费额度可在管理台调整。"}'::jsonb,
    0, true, 5),
 
-  ('PLUS', NULL, 'Plus · 30 GB', 'subscription', 32212254720, 0,
-   'plus', 2500, 'CNY', 'month',
+  ('PLUS', NULL, 'Plus Go', 'subscription', 32212254720, 0,
+   'plus', 1900, 'CNY', 'month',
    '{"fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0}'::jsonb,
    '{"family":"plus","tier_rank":10,"audience":"订阅用户","quota_cycle":"natural_month","fast_lane":{"mode":"none"},"dunning":{"policy":"pause_traffic","grace_days":3},"comparison_matrix":{"resources":"Media-Pool 共享资源池","exit_ip":"共享出口"}}'::jsonb,
    0, true, 10),
 
-  ('PLUS-MONTHLY-2026', NULL, 'Plus · 60 GB', 'subscription', 64424509440, 0,
-   'plus', 3500, 'CNY', 'month',
+  ('PLUS-MONTHLY-2026', NULL, 'Plus', 'subscription', 64424509440, 0,
+   'plus', 3900, 'CNY', 'month',
    '{"fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0}'::jsonb,
    '{"family":"plus","tier_rank":10,"audience":"订阅用户","quota_cycle":"natural_month","fast_lane":{"mode":"none"},"dunning":{"policy":"pause_traffic","grace_days":3},"comparison_matrix":{"resources":"Media-Pool 共享资源池","exit_ip":"共享出口"}}'::jsonb,
    0, true, 15),
