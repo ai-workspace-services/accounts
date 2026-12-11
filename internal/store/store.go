@@ -748,6 +748,8 @@ type Store interface {
 	ListSubscriptionExtensions(ctx context.Context, userUUID string, limit int) ([]SubscriptionExtension, error)
 	ReferralExtensionEnd(ctx context.Context, subscriptionUUID string) (time.Time, error)
 	CreateIdentity(ctx context.Context, identity *Identity) error
+	GetOAuthIdentityUserID(ctx context.Context, provider, externalID string) (string, error)
+	CreateOAuthUser(ctx context.Context, user *User, identity *Identity, referralCode string) error
 	ListUsers(ctx context.Context) ([]User, error)
 	ListUsersPage(ctx context.Context, afterID string, limit int) ([]User, error)
 	// DeleteUser archives an account and atomically records the operator audit
@@ -792,6 +794,8 @@ type Store interface {
 	// requests can land on different service instances safely.
 	CreateOAuthExchangeCode(ctx context.Context, code, sessionToken string, sessionExpiresAt, expiresAt time.Time) error
 	ConsumeOAuthExchangeCode(ctx context.Context, code string) (sessionToken string, sessionExpiresAt time.Time, ok bool, err error)
+	ReadOAuthEnrollment(ctx context.Context, key string) (string, time.Time, bool, error)
+	UpdateOAuthEnrollment(ctx context.Context, key, previous, next string) (bool, error)
 
 	// Agent management
 	UpsertAgent(ctx context.Context, agent *Agent) error
@@ -1140,6 +1144,10 @@ func (s *memoryStore) CreateUser(ctx context.Context, user *User) error {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createUserLocked(user)
+}
+
+func (s *memoryStore) createUserLocked(user *User) error {
 	loweredEmail := strings.ToLower(strings.TrimSpace(user.Email))
 	normalizedName := strings.TrimSpace(user.Name)
 
@@ -2112,7 +2120,10 @@ func (s *memoryStore) CreateIdentity(ctx context.Context, identity *Identity) er
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createIdentityLocked(identity)
+}
 
+func (s *memoryStore) createIdentityLocked(identity *Identity) error {
 	if identity.ID == "" {
 		identity.ID = uuid.NewString()
 	}
@@ -2384,6 +2395,12 @@ func (s *memoryStore) DeleteSession(ctx context.Context, token string) error {
 func (s *memoryStore) CreateOAuthExchangeCode(ctx context.Context, code, sessionToken string, sessionExpiresAt, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
+	for key, record := range s.oauthExchangeCodes {
+		if strings.HasPrefix(key, "oauth:") && !now.Before(record.ExpiresAt) {
+			delete(s.oauthExchangeCodes, key)
+		}
+	}
 	s.oauthExchangeCodes[strings.TrimSpace(code)] = &oauthExchangeRecord{
 		SessionToken:     sessionToken,
 		SessionExpiresAt: sessionExpiresAt,
