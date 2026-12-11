@@ -18,7 +18,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"account/internal/auth"
 	"account/internal/store"
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -186,7 +188,14 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		respondError(c, http.StatusBadGateway, "oauth_exchange_failed", "failed to exchange oauth code")
 		return
 	}
-	profile, err := provider.FetchProfile(ctx, token)
+	var profile *auth.OAuthUserProfile
+	if oidcProvider, ok := provider.(interface {
+		FetchProfileWithState(context.Context, *oauth2.Token, string) (*auth.OAuthUserProfile, error)
+	}); ok {
+		profile, err = oidcProvider.FetchProfileWithState(ctx, token, state)
+	} else {
+		profile, err = provider.FetchProfile(ctx, token)
+	}
 	if err != nil || profile == nil || strings.TrimSpace(profile.ID) == "" {
 		respondError(c, http.StatusBadGateway, "fetch_profile_failed", "failed to fetch user profile")
 		return
