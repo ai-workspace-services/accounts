@@ -894,11 +894,11 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 		},
 		{
 			PlanID:             store.BillingPlanPlus,
-			DisplayName:        "Plus · 30 GB",
+			DisplayName:        "Plus Go",
 			Kind:               "subscription",
 			IncludedQuotaBytes: 30 * 1024 * 1024 * 1024, // 30 GiB per month
 			PackageName:        "plus",
-			PriceAmount:        2500,
+			PriceAmount:        1900,
 			PriceCurrency:      "CNY",
 			PriceUnit:          "month",
 			Features: map[string]any{
@@ -918,11 +918,11 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 		},
 		{
 			PlanID:             store.BillingPlanPlusMonthly2026,
-			DisplayName:        "Plus · 60 GB",
+			DisplayName:        "Plus",
 			Kind:               "subscription",
 			IncludedQuotaBytes: 60 * 1024 * 1024 * 1024, // 60 GiB per month
 			PackageName:        "plus",
-			PriceAmount:        3500,
+			PriceAmount:        3900,
 			PriceCurrency:      "CNY",
 			PriceUnit:          "month",
 			Features: map[string]any{

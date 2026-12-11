@@ -11,18 +11,18 @@ products:
     name: "Plus"
     description: "Plus 订阅用户：25元/30GB/月 (HK) 或 35元/60GB/月 (US) · Media-Pool 共享资源池 · 无年付折扣"
     prices:
-      - key: plus-hk-25-2026          # gitleaks:allow
+      - key: plus-go-hk-19-2026       # gitleaks:allow
         plan_id: PLUS
-        unit_amount: 2500            # ¥25.00 / 月 · 30 GB
+        unit_amount: 1900            # ¥19.00 / 月 · 30 GB
         currency: cny
         recurring_interval: month
         stripe_profile: hk
         business_line: hk_apac_plus
         reconciliation_tag: FIN-HK-PLUS-APAC
         region_scope: JP,PH,APAC
-      - key: plus-us-35-2026          # gitleaks:allow
+      - key: plus-us-39-2026          # gitleaks:allow
         plan_id: PLUS-MONTHLY-2026
-        unit_amount: 3500            # ¥35.00 / 月 · 60 GB
+        unit_amount: 3900            # ¥39.00 / 月 · 60 GB
         currency: cny
         recurring_interval: month
         stripe_profile: us

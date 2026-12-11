@@ -159,8 +159,8 @@ func TestV3CommercialCatalogMatchesApprovedOffers(t *testing.T) {
 		amount, quota int64
 		unit          string
 	}{
-		"PLUS":                   {2500, 30 * 1024 * 1024 * 1024, "month"},
-		"PLUS-MONTHLY-2026":      {3500, 60 * 1024 * 1024 * 1024, "month"},
+		"PLUS":                   {1900, 30 * 1024 * 1024 * 1024, "month"},
+		"PLUS-MONTHLY-2026":      {3900, 60 * 1024 * 1024 * 1024, "month"},
 		"PRO-MONTHLY-V2":         {5900, 60 * 1024 * 1024 * 1024, "month"},
 		"CUSTOM-AI-CONSULT-2026": {10000, 0, "once"},
 	} {
@@ -229,12 +229,12 @@ func TestQuotaCatalogDefinesThreeCommercialAndWhitelistFamilies(t *testing.T) {
 		t.Fatalf("WHITELIST-FREE must expose 5GiB VPS / 0 high-speed: %+v", whitelist)
 	}
 	plus30 := plans["PLUS"]
-	if plus30.IncludedQuotaBytes != thirtyGiB || plus30.HighSpeedQuotaBytes != 0 || plus30.PackageName != "plus" || plus30.PriceAmount != 2500 {
-		t.Fatalf("PLUS must expose 30GiB VPS / 0 high-speed at 2500 minor CNY: %+v", plus30)
+	if plus30.IncludedQuotaBytes != thirtyGiB || plus30.HighSpeedQuotaBytes != 0 || plus30.PackageName != "plus" || plus30.PriceAmount != 1900 {
+		t.Fatalf("PLUS must expose 30GiB VPS / 0 high-speed at 1900 minor CNY: %+v", plus30)
 	}
 	plus60 := plans["PLUS-MONTHLY-2026"]
-	if plus60.IncludedQuotaBytes != sixtyGiB || plus60.HighSpeedQuotaBytes != 0 || plus60.PackageName != "plus" || plus60.PriceAmount != 3500 {
-		t.Fatalf("PLUS-MONTHLY-2026 must expose 60GiB VPS / 0 high-speed at 3500 minor CNY: %+v", plus60)
+	if plus60.IncludedQuotaBytes != sixtyGiB || plus60.HighSpeedQuotaBytes != 0 || plus60.PackageName != "plus" || plus60.PriceAmount != 3900 {
+		t.Fatalf("PLUS-MONTHLY-2026 must expose 60GiB VPS / 0 high-speed at 3900 minor CNY: %+v", plus60)
 	}
 	proMonthly := plans["PRO-MONTHLY-V2"]
 	if proMonthly.IncludedQuotaBytes != sixtyGiB || proMonthly.HighSpeedQuotaBytes != thirtyGiB || proMonthly.PackageName != "pro" || proMonthly.PriceAmount != 5900 {
