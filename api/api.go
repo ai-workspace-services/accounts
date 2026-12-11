@@ -1061,26 +1061,9 @@ func (h *handler) register(c *gin.Context) {
 		}
 	}
 
-	referralCode := strings.ToUpper(strings.TrimSpace(req.ReferralCode))
-	if referralCode != "" {
-		if !validReferralCodeFormat(referralCode) {
-			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
-			return
-		}
-		if _, err := h.store.GetReferralCode(c.Request.Context(), referralCode); err != nil {
-			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
-			return
-		}
-		campaign, campaignErr := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
-		if campaignErr != nil {
-			h.respondReferralCampaignUnavailable(c, campaignErr)
-			return
-		}
-		if campaign == nil || !campaign.Active(time.Now().UTC()) {
-			// Old share links can outlive the campaign. Keep ordinary signup
-			// available while ignoring attribution outside the reward window.
-			referralCode = ""
-		}
+	referralCode, ok := h.registrationReferral(c, req.ReferralCode)
+	if !ok {
+		return
 	}
 
 	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -1968,17 +1951,39 @@ func (h *handler) refreshToken(c *gin.Context) {
 }
 
 type tokenExchangeRequest struct {
-	ExchangeCode string `json:"exchange_code"`
+	ExchangeCode    string `json:"exchange_code"`
+	Action          string `json:"action"`
+	EnrollmentToken string `json:"enrollment_token"`
+	Code            string `json:"code"`
 }
 
 func (h *handler) exchangeToken(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req tokenExchangeRequest
+	limitReferralRequestBody(c, 4096)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
 		return
 	}
 
-	sessionToken, _, ok, err := h.consumeOAuthExchangeCode(c.Request.Context(), req.ExchangeCode)
+	if req.Action != "" {
+		h.oauthEnrollmentAction(c, req)
+		return
+	}
+	if handoff, ok := strings.CutPrefix(req.ExchangeCode, "bind_"); ok {
+		h.exchangeOAuthEnrollment(c, handoff)
+		return
+	}
+	key, browserHash, valid := parseOAuthBrowserCode(c, req.ExchangeCode)
+	if !valid {
+		respondError(c, http.StatusUnauthorized, "invalid_exchange_code", "invalid or expired exchange code")
+		return
+	}
+
+	if browserHash != "" {
+		key = oauthRecordKey("session", key+browserHash)
+	}
+	sessionToken, _, ok, err := h.consumeOAuthExchangeCode(c.Request.Context(), key)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "exchange_code_lookup_failed", "failed to load exchange code")
 		return
@@ -2301,7 +2306,7 @@ func (h *handler) removeSession(token string) {
 	h.store.DeleteSession(context.Background(), token)
 }
 
-func (h *handler) issueOAuthExchangeCode(ctx context.Context, sessionToken string, sessionExpiresAt time.Time) (string, time.Time, error) {
+func (h *handler) issueOAuthExchangeCode(ctx context.Context, sessionToken string, sessionExpiresAt time.Time, browserHash string) (string, time.Time, error) {
 	code, err := h.newRandomToken()
 	if err != nil {
 		return "", time.Time{}, err
@@ -2315,7 +2320,11 @@ func (h *handler) issueOAuthExchangeCode(ctx context.Context, sessionToken strin
 		expiresAt = sessionExpiresAt
 	}
 
-	if err := h.store.CreateOAuthExchangeCode(ctx, code, sessionToken, sessionExpiresAt, expiresAt); err != nil {
+	key := code
+	if browserHash != "" {
+		key = oauthRecordKey("session", key+browserHash)
+	}
+	if err := h.store.CreateOAuthExchangeCode(ctx, key, sessionToken, sessionExpiresAt, expiresAt); err != nil {
 		return "", time.Time{}, err
 	}
 	return code, expiresAt, nil
@@ -3603,165 +3612,30 @@ func (h *handler) disableMFA(c *gin.Context) {
 	})
 }
 
-func (h *handler) oauthLogin(c *gin.Context) {
-	providerName := c.Param("provider")
-	provider, ok := h.oauthProviders[providerName]
-	if !ok {
-		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
-		return
-	}
-
-	state := buildOAuthState(h.resolveFrontendURL(c))
-	// In a real app, we should store state in a secure cookie or session.
-	// For now, we'll just redirect.
-	c.Redirect(http.StatusTemporaryRedirect, provider.AuthCodeURL(state))
-}
-
-func (h *handler) oauthCallback(c *gin.Context) {
-	providerName := c.Param("provider")
-	provider, ok := h.oauthProviders[providerName]
-	if !ok {
-		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
-		return
-	}
-
-	code := c.Query("code")
-	if code == "" {
-		respondError(c, http.StatusBadRequest, "code_missing", "oauth code missing")
-		return
-	}
-
-	token, err := provider.Exchange(c.Request.Context(), code)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "oauth_exchange_failed", "failed to exchange oauth code")
-		return
-	}
-
-	profile, err := provider.FetchProfile(c.Request.Context(), token)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "fetch_profile_failed", "failed to fetch user profile")
-		return
-	}
-
-	if profile.Email == "" {
-		respondError(c, http.StatusBadRequest, "email_missing", "email not provided by oauth provider")
-		return
-	}
-
-	if !profile.Verified {
-		respondError(c, http.StatusUnauthorized, "email_not_verified", "oauth email must be verified")
-		return
-	}
-
-	ctx := c.Request.Context()
-
-	// Enforce the email blacklist on OAuth too, matching password register/login;
-	// otherwise a blocked address could bypass the ban via GitHub/Google sign-in.
-	blacklisted, err := h.store.IsBlacklisted(ctx, profile.Email)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "blacklist_check_failed", "failed to verify email status")
-		return
-	}
-	if blacklisted {
-		respondError(c, http.StatusForbidden, "email_blacklisted", "this email address is blocked")
-		return
-	}
-
-	var user *store.User
-	existingUser, err := h.store.GetUserByEmail(ctx, profile.Email)
-	if err != nil && !errors.Is(err, store.ErrUserNotFound) {
-		respondError(c, http.StatusInternalServerError, "store_error", "database error")
-		return
-	}
-
-	// The provider already told us this address is verified — unverified
-	// profiles were rejected above — so we accept that as our verification
-	// rather than mailing a second code to an inbox the provider just proved
-	// the user controls. New OAuth accounts receive the catalog Free plan below;
-	// existing accounts retain their current billing assignment.
-	if errors.Is(err, store.ErrUserNotFound) {
-		user = &store.User{
-			Name:          profile.Name,
-			Email:         profile.Email,
-			EmailVerified: true,
-			Level:         store.LevelUser,
-			Role:          store.RoleUser,
-			Groups:        []string{"User", store.OneTimeTrialQuotaGroup},
-			Active:        true,
+func (h *handler) registrationReferral(c *gin.Context, raw string) (string, bool) {
+	referralCode := strings.ToUpper(strings.TrimSpace(raw))
+	if referralCode != "" {
+		if !validReferralCodeFormat(referralCode) {
+			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
+			return "", false
 		}
-		if err := h.store.CreateUser(ctx, user); err != nil {
-			respondError(c, http.StatusInternalServerError, "user_creation_failed", "failed to create user")
-			return
+		if _, err := h.store.GetReferralCode(c.Request.Context(), referralCode); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
+			return "", false
 		}
-		if err := h.provisionOnboardingEntitlement(ctx, user.ID); err != nil {
-			slog.Error("failed to provision onboarding entitlement for OAuth account", "err", err, "userID", user.ID)
-			respondError(c, http.StatusInternalServerError, "default_entitlement_unavailable", "account was created but its default plan could not be initialized")
-			return
+		campaign, campaignErr := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
+		if campaignErr != nil {
+			h.respondReferralCampaignUnavailable(c, campaignErr)
+			return "", false
 		}
-		if err := h.enrollEmailOnboarding(ctx, user); err != nil {
-			slog.Error("OAuth welcome enrollment deferred to reconciler")
-		}
-	} else {
-		user = existingUser
-		// Users who signed up through OAuth before this policy are still
-		// sitting unverified with no entitlements; the same provider proof
-		// clears them now. Already-verified users are untouched.
-		if !user.EmailVerified {
-			user.EmailVerified = true
-			if err := h.store.UpdateUser(ctx, user); err != nil {
-				respondError(c, http.StatusInternalServerError, "user_update_failed", "failed to verify user")
-				return
-			}
+		if campaign == nil || !campaign.Active(time.Now().UTC()) {
+			// Old share links can outlive the campaign. Keep ordinary signup
+			// available while ignoring attribution outside the reward window.
+			referralCode = ""
 		}
 	}
 
-	// New accounts remain on the catalog FREE plan until they choose Pro or a
-	// custom team arrangement; no trial entitlement is provisioned at signup.
-
-	if !user.Active {
-		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
-		return
-	}
-
-	// Always ensure identity record exists (bind OAuth ID to User Email)
-	identity := &store.Identity{
-		UserID:     user.ID,
-		Provider:   providerName,
-		ExternalID: profile.ID,
-	}
-	if err := h.store.CreateIdentity(ctx, identity); err != nil {
-		// Only log error if it's not a "already exists" error
-		if !strings.Contains(err.Error(), "exists") {
-			slog.Warn("failed to create identity record during oauth binding", "err", err, "userID", user.ID)
-		}
-	}
-
-	sessionToken, sessionExpiresAt, err := h.createSession(user.ID)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "session_creation_failed", "failed to create session")
-		return
-	}
-
-	exchangeCode, _, err := h.issueOAuthExchangeCode(c.Request.Context(), sessionToken, sessionExpiresAt)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "exchange_code_creation_failed", "failed to issue exchange code")
-		return
-	}
-
-	frontendURL := h.validateFrontendURL(parseOAuthStateFrontendURL(c.Query("state")))
-	if frontendURL == "" {
-		frontendURL = h.resolveFrontendURL(c)
-	}
-	if frontendURL == "" {
-		frontendURL = h.oauthFrontendURL
-	}
-	if frontendURL == "" {
-		frontendURL = "http://localhost:3000"
-	}
-	targetURL := fmt.Sprintf("%s/login?exchange_code=%s",
-		strings.TrimSuffix(frontendURL, "/"),
-		url.QueryEscape(exchangeCode))
-	c.Redirect(http.StatusTemporaryRedirect, targetURL)
+	return referralCode, true
 }
 
 func (h *handler) listUsers(c *gin.Context) {
@@ -4007,12 +3881,6 @@ func (h *handler) resetUserRole(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "role reset", "user": sanitizeUser(user, nil)})
-}
-
-func (h *handler) generateState() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return hex.EncodeToString(b)
 }
 
 func (h *handler) isReadOnlyAccount(user *store.User) bool {

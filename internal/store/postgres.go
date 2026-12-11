@@ -183,7 +183,7 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 
 	if normalizedEmail != "" {
 		const emailExistsQuery = "SELECT EXISTS(SELECT 1 FROM users WHERE lower(email) = $1)"
-		emailExists, err := s.userExists(ctx, emailExistsQuery, normalizedEmail)
+		emailExists, err := userExists(ctx, executor, emailExistsQuery, normalizedEmail)
 		if err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 	}
 
 	const nameExistsQuery = "SELECT EXISTS(SELECT 1 FROM users WHERE lower(username) = lower($1))"
-	nameExists, err := s.userExists(ctx, nameExistsQuery, normalizedName)
+	nameExists, err := userExists(ctx, executor, nameExistsQuery, normalizedName)
 	if err != nil {
 		return err
 	}
@@ -325,8 +325,12 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 }
 
 func (s *postgresStore) userExists(ctx context.Context, query string, arg any) (bool, error) {
+	return userExists(ctx, s.db, query, arg)
+}
+
+func userExists(ctx context.Context, executor userInsertExecutor, query string, arg any) (bool, error) {
 	var exists bool
-	err := s.db.QueryRowContext(ctx, query, arg).Scan(&exists)
+	err := executor.QueryRowContext(ctx, query, arg).Scan(&exists)
 	if err != nil {
 		if isDatabaseEmptyError(err) {
 			return false, nil
@@ -1901,6 +1905,10 @@ func decodeStringSlice(raw []byte) []string {
 	return normalizeStringSlice(values)
 }
 func (s *postgresStore) CreateIdentity(ctx context.Context, identity *Identity) error {
+	return createIdentity(ctx, s.db, identity)
+}
+
+func createIdentity(ctx context.Context, executor userInsertExecutor, identity *Identity) error {
 	if identity == nil {
 		return errors.New("identity is required")
 	}
@@ -1926,7 +1934,7 @@ RETURNING uuid, created_at, updated_at`
 		updatedAt time.Time
 	)
 
-	err := s.db.QueryRowContext(ctx, query, normalizedUserID, provider, externalID).Scan(&idValue, &createdAt, &updatedAt)
+	err := executor.QueryRowContext(ctx, query, normalizedUserID, provider, externalID).Scan(&idValue, &createdAt, &updatedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -2329,7 +2337,10 @@ func (s *postgresStore) DeleteSession(ctx context.Context, token string) error {
 }
 
 func (s *postgresStore) CreateOAuthExchangeCode(ctx context.Context, code, sessionToken string, sessionExpiresAt, expiresAt time.Time) error {
-	const query = `INSERT INTO oauth_exchange_codes (code, session_token, session_expires_at, expires_at)
+	const query = `WITH expired AS (
+  DELETE FROM oauth_exchange_codes WHERE expires_at <= now() AND code LIKE 'oauth:%' AND code <> $1
+)
+INSERT INTO oauth_exchange_codes (code, session_token, session_expires_at, expires_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (code) DO UPDATE SET
   session_token = EXCLUDED.session_token,

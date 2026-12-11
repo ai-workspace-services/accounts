@@ -1,0 +1,476 @@
+package api
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"account/internal/store"
+)
+
+const (
+	oauthStateCookie      = "xc_oauth_state"
+	oauthStateTTL         = 10 * time.Minute
+	oauthEnrollmentTTL    = 15 * time.Minute
+	oauthEmailCodeTTL     = 5 * time.Minute
+	oauthEmailResend      = time.Minute
+	oauthEmailMaxAttempts = 5
+)
+
+type oauthIntent struct {
+	BrowserHash string
+	Provider    string
+	Frontend    string
+	ReturnTo    string
+	Referral    string
+}
+
+type oauthEnrollment struct {
+	Intent         oauthIntent
+	ExternalID     string
+	Email          string
+	Name           string
+	CodeDigest     string
+	SentAt         time.Time
+	FailedAttempts int
+	Claimed        bool
+}
+
+func validOAuthToken(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func oauthRecordKey(kind, token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return "oauth:" + kind + ":" + hex.EncodeToString(sum[:])
+}
+
+func oauthReturnPath(value string) string {
+	if len(value) > 1024 || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") ||
+		strings.ContainsRune(value, '\\') || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return ""
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host != "" || parsed.IsAbs() || strings.HasPrefix(parsed.Path, "//") || strings.ContainsRune(parsed.Path, '\\') {
+		return ""
+	}
+	return value
+}
+
+func (h *handler) newOAuthRecord(ctx context.Context, kind string, value any, ttl time.Duration, browserHash string) (string, error) {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	token, err := h.newRandomToken()
+	if err != nil {
+		return "", err
+	}
+	expires := time.Now().Add(ttl)
+	err = h.store.CreateOAuthExchangeCode(ctx, oauthRecordKey(kind, token+browserHash), string(payload), expires, expires)
+	return token, err
+}
+
+func oauthBrowserHash(c *gin.Context) string {
+	browserKey := c.GetHeader("X-OAuth-Browser-Key")
+	if !validOAuthToken(browserKey) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(browserKey))
+	return hex.EncodeToString(sum[:])
+}
+
+func (h *handler) validateOAuthFrontend(origin string) string {
+	if store.SharedTenantDomain() == "svc.plus" {
+		// These production Portal hosts share the Accounts backend; keep this
+		// allowlist scoped to OAuth and never accept sibling domains by suffix.
+		switch origin {
+		case "https://xconnect.svc.plus", "https://xworktech.com", "https://console.svc.plus":
+			return origin
+		}
+	}
+	return h.validateFrontendURL(origin)
+}
+
+func (h *handler) oauthLogin(c *gin.Context) {
+	providerName := c.Param("provider")
+	provider, ok := h.oauthProviders[providerName]
+	if !ok {
+		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
+		return
+	}
+	frontend := h.resolveFrontendURL(c)
+	if requested := c.Query("frontend_url"); requested != "" {
+		frontend = h.validateOAuthFrontend(requested)
+	}
+	if frontend == "" {
+		respondError(c, http.StatusBadRequest, "invalid_frontend", "OAuth return origin is unavailable")
+		return
+	}
+	referral := strings.ToUpper(strings.TrimSpace(c.Query("ref")))
+	if !validReferralCodeFormat(referral) {
+		referral = ""
+	}
+	intent := oauthIntent{BrowserHash: oauthBrowserHash(c), Provider: providerName, Frontend: frontend, ReturnTo: oauthReturnPath(c.Query("return_to")), Referral: referral}
+	state, err := h.newOAuthRecord(c.Request.Context(), "state", intent, oauthStateTTL, "")
+	if err != nil {
+		respondError(c, http.StatusServiceUnavailable, "oauth_state_unavailable", "could not start OAuth")
+		return
+	}
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oauthStateCookie, state, int(oauthStateTTL.Seconds()), "/api/auth/oauth", "", strings.HasPrefix(frontend, "https://"), true)
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Redirect(http.StatusTemporaryRedirect, provider.AuthCodeURL(state))
+}
+
+func (h *handler) oauthCallback(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	providerName := c.Param("provider")
+	provider, ok := h.oauthProviders[providerName]
+	if !ok {
+		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
+		return
+	}
+	state := c.Query("state")
+	cookie, _ := c.Cookie(oauthStateCookie)
+	if !validOAuthToken(state) {
+		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+		return
+	}
+	ctx := c.Request.Context()
+	key := oauthRecordKey("state", state)
+	raw, _, found, err := h.store.ReadOAuthEnrollment(ctx, key)
+	var intent oauthIntent
+	if err != nil || !found || json.Unmarshal([]byte(raw), &intent) != nil || intent.Provider != providerName ||
+		h.validateOAuthFrontend(intent.Frontend) == "" {
+		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+		return
+	}
+	// Portal binds the exchange to its own host-only cookie, including when
+	// the provider calls back on a different Accounts host.
+	if intent.BrowserHash == "" && subtle.ConstantTimeCompare([]byte(cookie), []byte(state)) != 1 {
+		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+		return
+	}
+	if _, _, consumed, err := h.store.ConsumeOAuthExchangeCode(ctx, key); err != nil || !consumed {
+		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+		return
+	}
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oauthStateCookie, "", -1, "/api/auth/oauth", "", strings.HasPrefix(intent.Frontend, "https://"), true)
+	if c.Query("code") == "" {
+		respondError(c, http.StatusBadRequest, "code_missing", "oauth code missing")
+		return
+	}
+	token, err := provider.Exchange(ctx, c.Query("code"))
+	if err != nil {
+		respondError(c, http.StatusBadGateway, "oauth_exchange_failed", "failed to exchange oauth code")
+		return
+	}
+	profile, err := provider.FetchProfile(ctx, token)
+	if err != nil || profile == nil || strings.TrimSpace(profile.ID) == "" {
+		respondError(c, http.StatusBadGateway, "fetch_profile_failed", "failed to fetch user profile")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(profile.Email))
+	if email == "" || !profile.Verified {
+		respondError(c, http.StatusUnauthorized, "email_not_verified", "OAuth email must be verified")
+		return
+	}
+	if !h.oauthEmailAllowed(c, email) {
+		return
+	}
+
+	id, err := h.store.GetOAuthIdentityUserID(ctx, providerName, profile.ID)
+	var user *store.User
+	switch {
+	case err == nil:
+		user, err = h.store.GetUserByID(ctx, id)
+	case errors.Is(err, store.ErrUserNotFound):
+		user, err = h.store.GetUserByEmail(ctx, email)
+		if errors.Is(err, store.ErrUserNotFound) {
+			enrollment := oauthEnrollment{Intent: intent, ExternalID: profile.ID, Email: email, Name: profile.Name}
+			handoff, err := h.newOAuthRecord(ctx, "handoff", enrollment, defaultOAuthExchangeCodeTTL, intent.BrowserHash)
+			if err != nil {
+				respondError(c, http.StatusServiceUnavailable, "exchange_code_creation_failed", "failed to issue exchange code")
+				return
+			}
+			redirectOAuth(c, intent, "bind_"+oauthBrowserCode(handoff, intent.BrowserHash))
+			return
+		}
+		if err == nil && user.EmailVerified && user.Active && user.ArchivedAt == nil {
+			err = h.store.CreateIdentity(ctx, &store.Identity{UserID: user.ID, Provider: providerName, ExternalID: profile.ID})
+		}
+	}
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "oauth_user_unavailable", "failed to load OAuth account")
+		return
+	}
+	if !user.Active || user.ArchivedAt != nil {
+		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
+		return
+	}
+	if !user.EmailVerified {
+		respondError(c, http.StatusForbidden, "email_not_verified", "verify the local account email before signing in")
+		return
+	}
+	if !strings.EqualFold(user.Email, email) && !h.oauthEmailAllowed(c, user.Email) {
+		return
+	}
+	if h.rejectIfBillingSuspended(c, user.ID) {
+		return
+	}
+	sessionToken, expires, err := h.createSession(user.ID)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "session_creation_failed", "failed to create session")
+		return
+	}
+	exchange, _, err := h.issueOAuthExchangeCode(ctx, sessionToken, expires, intent.BrowserHash)
+	if err != nil {
+		h.removeSession(sessionToken)
+		respondError(c, http.StatusInternalServerError, "exchange_code_creation_failed", "failed to issue exchange code")
+		return
+	}
+	redirectOAuth(c, intent, oauthBrowserCode(exchange, intent.BrowserHash))
+}
+
+func oauthBrowserCode(code, browserHash string) string {
+	if browserHash != "" {
+		return "web_" + code
+	}
+	return code
+}
+
+func parseOAuthBrowserCode(c *gin.Context, code string) (string, string, bool) {
+	raw, bound := strings.CutPrefix(code, "web_")
+	browserHash := ""
+	if bound {
+		browserHash = oauthBrowserHash(c)
+		if browserHash == "" {
+			return "", "", false
+		}
+	}
+	return raw, browserHash, validOAuthToken(raw)
+}
+
+func redirectOAuth(c *gin.Context, intent oauthIntent, exchange string) {
+	query := url.Values{"exchange_code": {exchange}}
+	if intent.ReturnTo != "" {
+		query.Set("redirect", intent.ReturnTo)
+	}
+	c.Redirect(http.StatusTemporaryRedirect, intent.Frontend+"/login?"+query.Encode())
+}
+
+func (h *handler) oauthEmailAllowed(c *gin.Context, email string) bool {
+	blocked, err := h.store.IsBlacklisted(c.Request.Context(), email)
+	if err != nil {
+		respondError(c, http.StatusServiceUnavailable, "blacklist_check_failed", "failed to verify email status")
+		return false
+	}
+	if blocked {
+		respondError(c, http.StatusForbidden, "email_blacklisted", "this email address is blocked")
+		return false
+	}
+	return true
+}
+
+func (h *handler) exchangeOAuthEnrollment(c *gin.Context, handoff string) {
+	handoff, browserHash, ok := parseOAuthBrowserCode(c, handoff)
+	if !ok {
+		respondError(c, http.StatusUnauthorized, "invalid_exchange_code", "restart OAuth to continue")
+		return
+	}
+	ctx := c.Request.Context()
+	raw, _, found, err := h.store.ConsumeOAuthExchangeCode(ctx, oauthRecordKey("handoff", handoff+browserHash))
+	var pending oauthEnrollment
+	if err != nil || !found || json.Unmarshal([]byte(raw), &pending) != nil {
+		respondError(c, http.StatusUnauthorized, "invalid_exchange_code", "restart OAuth to continue")
+		return
+	}
+	token, err := h.newOAuthRecord(ctx, "enrollment", pending, oauthEnrollmentTTL, "")
+	if err != nil {
+		respondError(c, http.StatusServiceUnavailable, "oauth_enrollment_unavailable", "restart OAuth to continue")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"requiresEmailBinding": true, "enrollmentToken": token, "email": pending.Email})
+}
+
+func (h *handler) oauthEnrollmentAction(c *gin.Context, req tokenExchangeRequest) {
+	if !validOAuthToken(req.EnrollmentToken) {
+		respondError(c, http.StatusUnauthorized, "oauth_enrollment_expired", "restart OAuth to continue")
+		return
+	}
+	ctx := c.Request.Context()
+	key := oauthRecordKey("enrollment", req.EnrollmentToken)
+	raw, _, found, err := h.store.ReadOAuthEnrollment(ctx, key)
+	var pending oauthEnrollment
+	if err != nil || !found || json.Unmarshal([]byte(raw), &pending) != nil || pending.Claimed {
+		respondError(c, http.StatusUnauthorized, "oauth_enrollment_expired", "restart OAuth to continue")
+		return
+	}
+	switch req.Action {
+	case "email_status":
+		c.JSON(http.StatusOK, gin.H{"requiresEmailBinding": true, "email": pending.Email, "emailSent": pending.CodeDigest != "" && time.Since(pending.SentAt) < oauthEmailCodeTTL})
+	case "send_email", "confirm_email":
+		if pending.FailedAttempts >= oauthEmailMaxAttempts {
+			respondError(c, http.StatusTooManyRequests, "verification_locked", "restart OAuth to continue")
+			return
+		}
+		if !allowAuthProbe(c, h.registrationProbeByIP, h.registrationProbeByEmail, pending.Email) || !h.oauthEmailAllowed(c, pending.Email) {
+			return
+		}
+		if req.Action == "send_email" {
+			h.sendOAuthEmail(c, req.EnrollmentToken, key, raw, pending)
+		} else {
+			h.confirmOAuthEmail(c, req, key, raw, pending)
+		}
+	default:
+		respondError(c, http.StatusBadRequest, "invalid_request", "unknown OAuth enrollment action")
+	}
+}
+
+func oauthCodeDigest(token, code string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte(code))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (h *handler) updateOAuthEnrollment(c *gin.Context, key, raw string, pending oauthEnrollment) (string, bool) {
+	next, err := json.Marshal(pending)
+	if err == nil {
+		var updated bool
+		updated, err = h.store.UpdateOAuthEnrollment(c.Request.Context(), key, raw, string(next))
+		if err == nil && updated {
+			return string(next), true
+		}
+	}
+	if err != nil {
+		respondError(c, http.StatusServiceUnavailable, "oauth_enrollment_unavailable", "could not update email verification")
+	} else {
+		respondError(c, http.StatusConflict, "oauth_enrollment_changed", "retry email verification")
+	}
+	return "", false
+}
+
+func (h *handler) sendOAuthEmail(c *gin.Context, token, key, raw string, pending oauthEnrollment) {
+	if time.Since(pending.SentAt) < oauthEmailResend {
+		respondError(c, http.StatusTooManyRequests, "verification_resend_limit", "wait before requesting another code")
+		return
+	}
+	code, err := h.newVerificationCode()
+	if err != nil {
+		respondError(c, http.StatusServiceUnavailable, "verification_failed", "verification email could not be sent")
+		return
+	}
+	pending.SentAt = time.Now().UTC()
+	pending.CodeDigest = oauthCodeDigest(token, code)
+	next, ok := h.updateOAuthEnrollment(c, key, raw, pending)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	locale := requestLocale(c)
+	copy := copyFor(locale)
+	plain, html := renderTransactionalEmail(transactionalEmail{
+		Locale: locale, Greeting: copy.greetingPlain, Intro: copy.introRegister,
+		CodeLabel: copy.labelCode, Code: code, CodeStyle: codeStyleDigits,
+		Expiry: expiryLine(locale, pending.SentAt.Add(oauthEmailCodeTTL), oauthEmailCodeTTL), Reassure: copy.reassureIgnore,
+	})
+	if err := h.deliverEmail(ctx, EmailMessage{To: []string{pending.Email}, Subject: copy.subjectRegister, PlainBody: plain, HTMLBody: html}); err != nil {
+		// Permit an immediate retry when delivery itself failed.
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if _, restoreErr := h.store.UpdateOAuthEnrollment(recovery, key, next, raw); restoreErr != nil {
+			slog.Warn("failed to restore OAuth verification after email delivery failed")
+		}
+		respondError(c, http.StatusServiceUnavailable, "verification_failed", "verification email could not be sent")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"emailSent": true})
+}
+
+func (h *handler) confirmOAuthEmail(c *gin.Context, req tokenExchangeRequest, key, raw string, pending oauthEnrollment) {
+	if pending.CodeDigest == "" || time.Since(pending.SentAt) >= oauthEmailCodeTTL {
+		respondError(c, http.StatusBadRequest, "verification_required", "request an email verification code")
+		return
+	}
+	if len(req.Code) != 6 || subtle.ConstantTimeCompare([]byte(pending.CodeDigest), []byte(oauthCodeDigest(req.EnrollmentToken, req.Code))) != 1 {
+		pending.FailedAttempts++
+		if _, ok := h.updateOAuthEnrollment(c, key, raw, pending); ok {
+			respondError(c, http.StatusBadRequest, "invalid_code", "verification code is invalid or expired")
+		}
+		return
+	}
+	referral, ok := h.registrationReferral(c, pending.Intent.Referral)
+	if !ok {
+		return
+	}
+	pending.Claimed = true
+	claimed, ok := h.updateOAuthEnrollment(c, key, raw, pending)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	name := strings.TrimSpace(pending.Name)
+	if name == "" {
+		name = strings.SplitN(pending.Email, "@", 2)[0]
+	}
+	user := &store.User{
+		Name: name, Email: pending.Email, EmailVerified: true, Active: true,
+		Level: store.LevelUser, Role: store.RoleUser, Groups: []string{"User", store.OneTimeTrialQuotaGroup},
+	}
+	identity := &store.Identity{Provider: pending.Intent.Provider, ExternalID: pending.ExternalID}
+	err := h.store.CreateOAuthUser(ctx, user, identity, referral)
+	if errors.Is(err, store.ErrNameExists) {
+		user.Name = "user-" + uuid.NewString()[:12]
+		err = h.store.CreateOAuthUser(ctx, user, identity, referral)
+	}
+	if err != nil {
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if _, restoreErr := h.store.UpdateOAuthEnrollment(recovery, key, claimed, raw); restoreErr != nil {
+			slog.Warn("failed to restore OAuth verification after account creation failed")
+		}
+		if errors.Is(err, store.ErrEmailExists) {
+			respondError(c, http.StatusConflict, "email_already_exists", "restart OAuth to sign in to the existing account")
+		} else {
+			respondError(c, http.StatusServiceUnavailable, "user_creation_failed", "could not create local account")
+		}
+		return
+	}
+	if err := h.provisionOnboardingEntitlement(ctx, user.ID); err != nil {
+		respondError(c, http.StatusServiceUnavailable, "default_entitlement_unavailable", "local account created; restart sign-in")
+		return
+	}
+	if err := h.enrollEmailOnboarding(ctx, user); err != nil {
+		// The existing reconciler delivers any onboarding mail that was deferred.
+		slog.Error("OAuth welcome enrollment deferred to reconciler")
+	}
+	token, expiry, err := h.createSession(user.ID)
+	if err != nil {
+		respondError(c, http.StatusServiceUnavailable, "session_creation_failed", "local account created; restart sign-in")
+		return
+	}
+	_, _, _, _ = h.store.ConsumeOAuthExchangeCode(ctx, key)
+	c.JSON(http.StatusOK, gin.H{"token": token, "expiresAt": expiry.UTC(), "redirectTo": pending.Intent.ReturnTo})
+}
