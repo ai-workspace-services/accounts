@@ -52,6 +52,8 @@ type VlessNode struct {
 	URISchemeXHTTP          string   `json:"uri_scheme_xhttp,omitempty"`
 	URISchemeTCP            string   `json:"uri_scheme_tcp,omitempty"`
 	HighSpeedQuotaExhausted bool     `json:"highSpeedQuotaExhausted,omitempty"`
+
+	ConnectionProfiles []vlessConnectionProfile `json:"connection_profiles,omitempty"`
 }
 
 type userNodesContext struct {
@@ -261,6 +263,10 @@ func (h *handler) listAgentNodes(c *gin.Context) {
 	resolved, ok := h.resolveUserNodes(c)
 	if !ok {
 		return
+	}
+	if c.Query("connection_profiles") == "1" {
+		attachVlessConnectionProfiles(resolved.nodes, strings.TrimSpace(resolved.user.ProxyUUID),
+			strings.TrimSpace(os.Getenv("XRAY_CONNECTION_PROFILES_FILE")))
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, resolved.nodes)

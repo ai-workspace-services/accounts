@@ -167,6 +167,18 @@ approved data retention policy before an account can be considered deleted.
 | `POST` | `/api/agent-server/v1/status` | `api/agent_server.go` | agent token / Agent token | body:`agentproto.StatusReport` | `204 No Content` | `agentserver.Registry`, `store.NodeHealthSnapshot` upsert |
 | `GET` | `/api/agent/nodes` | `api/user_agents.go` | legacy alias; same auth as canonical route / legacy alias; same auth as canonical route | same as `/api/agent-server/v1/nodes` | same as canonical route | same as canonical route |
 
+Console requests `GET /api/agent-server/v1/nodes?connection_profiles=1` to receive
+optional `connection_profiles` alongside the default `uri_scheme_xhttp`. A
+profile has a `kind` (`raw-reality-vision` or `xhttp-encryption-vision`) and a
+complete `uri`. Old node discovery and subscriptions keep their existing response.
+
+Set `XRAY_CONNECTION_PROFILES_FILE` to a credential file with a top-level
+`nodes` object mapping catalog entry addresses to lists of these profiles.
+Populate it only after the listed account UUIDs are authorized on the
+corresponding edge inbounds. Accounts returns profiles only for matching UUIDs
+on nodes already available to the caller, so rotating a UUID or withdrawing its
+profile from the file removes the advanced choice on the next request.
+
 ## 8. 账户读面接口 / Account Read Models
 
 | 方法 / Method | 路径 / Path | Owner file | 认证 / Auth | 请求参数 / Request | 成功返回 / Success | 主要依赖 / Main dependencies |
