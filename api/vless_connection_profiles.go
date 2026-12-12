@@ -7,7 +7,10 @@ import (
 	"strings"
 )
 
-const maxVlessConnectionProfileBytes = 1 << 20
+const (
+	maxVlessConnectionProfileBytes = 1 << 20
+	vlessConnectionProfileHost     = "jp-xconnect-05.svc.plus"
+)
 
 type vlessConnectionProfile struct {
 	Kind string `json:"kind"`
@@ -38,6 +41,9 @@ func attachVlessConnectionProfiles(nodes []VlessNode, proxyUUID, filePath string
 	}
 	for i := range nodes {
 		node := &nodes[i]
+		if !strings.EqualFold(strings.TrimSpace(node.Address), vlessConnectionProfileHost) {
+			continue
+		}
 		seen := make(map[string]bool, 2)
 		for _, profile := range document.Nodes[node.Address] {
 			if !seen[profile.Kind] && profile.matches(proxyUUID) {
@@ -50,7 +56,7 @@ func attachVlessConnectionProfiles(nodes []VlessNode, proxyUUID, filePath string
 
 func (profile vlessConnectionProfile) matches(proxyUUID string) bool {
 	uri, err := url.Parse(profile.URI)
-	if err != nil || uri.Scheme != "vless" || uri.Hostname() == "" || uri.Port() != "443" ||
+	if err != nil || uri.Scheme != "vless" || !strings.EqualFold(uri.Hostname(), vlessConnectionProfileHost) || uri.Port() != "443" ||
 		uri.User == nil || uri.User.Username() != proxyUUID {
 		return false
 	}
@@ -68,7 +74,9 @@ func (profile vlessConnectionProfile) matches(proxyUUID string) bool {
 			query.Get("pbk") != ""
 	case "xhttp-encryption-vision":
 		return query.Get("type") == "xhttp" && query.Get("security") == "tls" &&
-			query.Get("path") == "/split" && strings.HasPrefix(query.Get("encryption"), "mlkem768x25519.")
+			query.Get("path") == "/split" &&
+			(strings.HasPrefix(query.Get("encryption"), "mlkem768x25519.") ||
+				strings.HasPrefix(query.Get("encryption"), "mlkem768x25519plus."))
 	default:
 		return false
 	}

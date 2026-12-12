@@ -174,10 +174,16 @@ complete `uri`. Old node discovery and subscriptions keep their existing respons
 
 Set `XRAY_CONNECTION_PROFILES_FILE` to a credential file with a top-level
 `nodes` object mapping catalog entry addresses to lists of these profiles.
-Populate it only after the listed account UUIDs are authorized on the
-corresponding edge inbounds. Accounts returns profiles only for matching UUIDs
-on nodes already available to the caller, so rotating a UUID or withdrawing its
-profile from the file removes the advanced choice on the next request.
+The current rollout limits advanced profiles to the visible
+`jp-xconnect-05.svc.plus` node and its public port 443. The connection URI must
+dial that host. Its TLS SNI or XHTTP host may differ according to the provisioned
+profile. Encrypted XHTTP profiles support the `mlkem768x25519.` and
+`mlkem768x25519plus.` prefixes.
+
+Populate the file only for accounts whose proxy UUIDs are already authorized
+on the corresponding edge inbounds. Accounts returns only matching UUIDs.
+Rotating a UUID or withdrawing its profile removes the advanced choice on the
+next request. The default XHTTP profile remains available.
 
 ## 8. 账户读面接口 / Account Read Models
 
