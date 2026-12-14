@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1764,6 +1765,16 @@ func TestOverlayConfigAckPersistsReceipt(t *testing.T) {
 }
 
 func TestResendVerificationEndpoint(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}})))
+
 	gin.SetMode(gin.TestMode)
 
 	router := gin.New()
@@ -1811,6 +1822,9 @@ func TestResendVerificationEndpoint(t *testing.T) {
 		t.Fatalf("expected verification email after resend")
 	}
 	resentCode := extractVerificationCodeFromMessage(t, resentMsg)
+	if strings.Contains(logs.String(), initialCode) || strings.Contains(logs.String(), resentCode) {
+		t.Fatal("registration email code leaked to application logs")
+	}
 	if strings.TrimSpace(resentCode) == "" {
 		t.Fatalf("expected verification code in resent email")
 	}
