@@ -898,7 +898,7 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 			Kind:               "subscription",
 			IncludedQuotaBytes: 30 * 1024 * 1024 * 1024, // 30 GiB per month
 			PackageName:        "plus",
-			PriceAmount:        1900,
+			PriceAmount:        2000,
 			PriceCurrency:      "CNY",
 			PriceUnit:          "month",
 			Features: map[string]any{

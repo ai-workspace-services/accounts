@@ -34,7 +34,7 @@
       "includedQuotaBytes": 32212254720,
       "highSpeedQuotaBytes": 0,
       "packageName": "plus",
-      "priceAmount": 1900,
+      "priceAmount": 2000,
       "priceCurrency": "CNY",
       "priceUnit": "month",
       "priceMultipliers": { "fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0 },
