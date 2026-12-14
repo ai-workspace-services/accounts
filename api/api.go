@@ -2610,9 +2610,6 @@ func (h *handler) issueRegistrationVerification(ctx context.Context, locale mail
 	}
 	h.registrationMu.Unlock()
 
-	// [DEBUG] Log the verification code to stdout so we can see it in logs
-	slog.Info("issued registration verification code", "email", normalized, "code", verification.code)
-
 	trimmedEmail := strings.TrimSpace(email)
 	if trimmedEmail == "" {
 		trimmedEmail = normalized
