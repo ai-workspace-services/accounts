@@ -20,7 +20,7 @@ VALUES
    0, true, 5),
 
   ('PLUS', NULL, 'Plus Go', 'subscription', 32212254720, 0,
-   'plus', 1900, 'CNY', 'month',
+   'plus', 2000, 'CNY', 'month',
    '{"fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0}'::jsonb,
    '{"family":"plus","tier_rank":10,"audience":"订阅用户","quota_cycle":"natural_month","fast_lane":{"mode":"none"},"dunning":{"policy":"pause_traffic","grace_days":3},"comparison_matrix":{"resources":"Media-Pool 共享资源池","exit_ip":"共享出口"}}'::jsonb,
    0, true, 10),
