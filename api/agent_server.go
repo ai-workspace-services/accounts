@@ -173,6 +173,9 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 			continue
 		}
 		access := accessFromNetworkMembership(memberByUser[u.ID], teams, now)
+		if store.HasReviewAccess(&u) {
+			access = networkAccess{AccountID: u.ID, Mode: "personal", Allowed: true}
+		}
 		if !networkScopeAllows(access, groups) {
 			continue
 		}
