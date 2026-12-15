@@ -1,8 +1,12 @@
 package api
 
 import (
+	"account/internal/agentproto"
+	"account/internal/agentserver"
 	"account/internal/store"
+	"context"
 	"testing"
+	"time"
 )
 
 func TestReviewAccess(t *testing.T) {
@@ -23,5 +27,34 @@ func TestReviewAccess(t *testing.T) {
 	u.ID = "replacement"
 	if store.HasReviewAccess(u) || !store.IsMonthlyQuotaLimitMember(u) {
 		t.Fatal("grant transferred")
+	}
+}
+
+func TestReviewNodeSelectionAndAuthorization(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	u := &store.User{ID: "review", Name: "review", Active: true, EmailVerified: true, Email: "review@svc.plus", ProxyUUID: "11111111-1111-4111-8111-111111111111", Groups: []string{store.ReviewGroup, store.OneTimeTrialQuotaGroup}}
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	h := handler{store: st}
+	now := time.Now().UTC()
+	groups := []string{"resource:pro"}
+	for _, id := range []string{reviewEntry, "jp.example", ""} {
+		clients, _, _, err := h.authorizedAgentClientsWithPolicy(ctx, groups, id)
+		if err != nil || (len(clients) == 1) != (id == reviewEntry) {
+			t.Fatalf("node %q clients=%d err=%v", id, len(clients), err)
+		}
+		for _, entry := range []string{reviewEntry, "jp.example"} {
+			reader := stubAgentStatusReader{statuses: []agentserver.StatusSnapshot{{
+				Agent: agentserver.Identity{ID: "runtime", NodeID: id, Groups: groups}, UpdatedAt: now,
+				Report: agentproto.StatusReport{Role: "agent-proxy", Healthy: true, Xray: agentproto.XrayStatus{Running: true, Region: "us", EntryPoint: entry}},
+			}}}
+			pools := regionalPoolsForUser(reader, networkAccess{Mode: "personal", Allowed: true}, u, "trial", now)
+			if (len(pools) == 1) != (id == reviewEntry && entry == reviewEntry) {
+				t.Fatalf("node %q entry %q pools=%d", id, entry, len(pools))
+			}
+		}
 	}
 }
