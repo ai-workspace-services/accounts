@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"html"
 	"io"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -402,5 +404,106 @@ func (h *handler) sendEmailOnboardingBatch(c *gin.Context) {
 		"enrolled":   totalEnrolled,
 		"dispatched": dispatched,
 		"steps":      stepResults,
+	})
+}
+
+type emailOnboardingTestSendRequest struct {
+	Email string `json:"email"`
+	Name  string `json:"name"`
+}
+
+func (h *handler) testSendEmailOnboarding(c *gin.Context) {
+	if _, ok := h.requireEmailRoot(c); !ok {
+		return
+	}
+	stepID := strings.TrimSpace(c.Param("stepId"))
+	if stepID != "hello" && stepID != "first_steps" && stepID != "discover_more" {
+		respondError(c, 400, "invalid_step", "invalid onboarding step")
+		return
+	}
+	c.Request.Body = io.NopCloser(io.LimitReader(c.Request.Body, 16*1024))
+	var req emailOnboardingTestSendRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, 400, "invalid_request", "invalid test-send request")
+		return
+	}
+	rawEmail := strings.TrimSpace(req.Email)
+	if rawEmail == "" || len(rawEmail) > 254 || strings.ContainsAny(rawEmail, "\r\n") {
+		respondError(c, 400, "invalid_email", "valid recipient email is required")
+		return
+	}
+	parsed, err := mail.ParseAddress(rawEmail)
+	if err != nil || parsed.Address != rawEmail || !strings.Contains(parsed.Address, "@") {
+		respondError(c, 400, "invalid_email", "valid recipient email is required")
+		return
+	}
+	if !h.emailSenderConfigured {
+		respondError(c, 503, "smtp_unavailable", "SMTP sender is not configured")
+		return
+	}
+	settings, err := service.GetEmailManagementSettings(c.Request.Context())
+	if err != nil {
+		emailCampaignError(c, err)
+		return
+	}
+	settings, err = service.ValidateEmailManagementSettings(settings)
+	if err != nil {
+		respondError(c, 400, "settings_required", err.Error())
+		return
+	}
+	allSteps, err := service.ListOnboardingSteps(c.Request.Context())
+	if err != nil {
+		emailCampaignError(c, err)
+		return
+	}
+	var step *model.EmailOnboardingStep
+	for i := range allSteps {
+		if allSteps[i].ID == stepID {
+			step = &allSteps[i]
+			break
+		}
+	}
+	if step == nil {
+		respondError(c, 404, "not_found", "onboarding step not found")
+		return
+	}
+	recipientName := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(req.Name))
+	if recipientName == "" {
+		if at := strings.Index(parsed.Address, "@"); at > 0 {
+			recipientName = parsed.Address[:at]
+		} else {
+			recipientName = parsed.Address
+		}
+	}
+	now := time.Now().UTC()
+	mergedSubject, mergedBody, mergedLabel := mergeBilingual(*step)
+	resolvedSubject := applyEmailVariables(mergedSubject, recipientName, settings, now)
+	resolvedBody := applyEmailVariables(mergedBody, recipientName, settings, now)
+	resolvedLabel := applyEmailVariables(mergedLabel, recipientName, settings, now)
+	plain, htmlBody := renderAnnouncement(resolvedSubject, resolvedBody, resolvedLabel, step.ActionURL, recipientName)
+	cleanSubject := "[TEST] " + strings.NewReplacer("\r", " ", "\n", " ").Replace(resolvedSubject)
+
+	panelURL := settings.ConsoleURL + "/panel"
+	identity := service.FormatEmailIdentity(settings)
+	plain += "\n\n管理邮件偏好：" + panelURL + "\n" + identity
+	htmlBody += "<footer><a href=\"" + html.EscapeString(panelURL) + "\">管理邮件偏好</a><p>" + html.EscapeString(identity) + "</p></footer>"
+
+	msg := EmailMessage{
+		To:        []string{parsed.Address},
+		Subject:   cleanSubject,
+		PlainBody: plain,
+		HTMLBody:  htmlBody,
+	}
+	sendCtx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	if err := h.emailSender.Send(sendCtx, msg); err != nil {
+		respondError(c, 502, "smtp_send_failed", err.Error())
+		return
+	}
+	c.JSON(200, gin.H{
+		"sent":    true,
+		"stepId":  step.ID,
+		"email":   parsed.Address,
+		"subject": cleanSubject,
 	})
 }

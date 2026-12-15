@@ -690,6 +690,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		authProtected.POST("/admin/email-dispatch", h.dispatchEmails)
 		authProtected.GET("/admin/email-onboarding", h.getEmailOnboarding)
 		authProtected.PUT("/admin/email-onboarding/:stepId", h.putEmailOnboarding)
+		authProtected.POST("/admin/email-onboarding/:stepId/test-send", h.testSendEmailOnboarding)
 		authProtected.POST("/admin/email-onboarding-batch/preview", h.previewEmailOnboardingBatch)
 		authProtected.POST("/admin/email-onboarding-batch/send", h.sendEmailOnboardingBatch)
 		authProtected.GET("/admin/email-suppressions", h.manageEmailSuppressions)
