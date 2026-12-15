@@ -97,6 +97,10 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if err := h.ensureReviewProxyUUID(ctx, user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
 	if err := h.ensureFreeQuotaPeriod(ctx, user, time.Now().UTC()); err != nil {
 		respondError(c, 503, "quota_unavailable", "failed to reconcile quota period")
 		return

@@ -52,6 +52,10 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		respondError(c, 403, "proxy_access_blocked", "proxy access is blocked")
 		return
 	}
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
 	if strings.TrimSpace(user.ProxyUUID) == "" {
 		respondError(c, http.StatusServiceUnavailable, "proxy_uuid_unavailable", "proxy UUID is not provisioned for this account")
 		return
@@ -92,18 +96,6 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		}
 		selectedPools = filtered
 	}
-	teamHosts := []string{}
-	if access.Mode == "dedicated" {
-		for _, pool := range selectedPools {
-			if pool.OpenToUsers {
-				teamHosts = append(teamHosts, pool.Entry)
-			}
-		}
-		if len(teamHosts) == 0 {
-			respondError(c, 503, "team_nodes_unavailable", "dedicated team nodes are unavailable")
-			return
-		}
-	}
 
 	sinceVersion := int64(0)
 	if raw := strings.TrimSpace(c.Query("since_version")); raw != "" {
@@ -121,16 +113,13 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		updatedAt = user.UpdatedAt.UTC()
 	}
 
-	// Team authorization and node health are independent of user.UpdatedAt.
-	changed := store.HasReviewAccess(user) || sinceVersion < version || access.Configured || access.Mode == "dedicated"
+	changed := store.HasReviewAccess(user) || sinceVersion < version || access.Configured
 	renderedJSON := ""
 	digest := ""
 	warnings := []string{}
 	if changed {
 		var err error
-		if access.Mode == "dedicated" {
-			renderedJSON, digest, warnings, err = renderDedicatedClientConfig(user, teamHosts[0], poolXHTTPPath(envOrDefault("XRAY_XHTTP_PATH", defaultXHTTPPath), resourceClass))
-		} else if store.HasReviewAccess(user) {
+		if store.HasReviewAccess(user) {
 			for _, pool := range selectedPools {
 				if pool.OpenToUsers && pool.Entry == reviewEntry {
 					renderedJSON, digest, warnings, err = renderNetworkXrayConfig(user, reviewEntry)
@@ -143,10 +132,6 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 			}
 		} else {
 			renderedJSON, digest, warnings, err = h.renderUserXrayConfig(user)
-		}
-		if err != nil && access.Mode == "dedicated" {
-			respondError(c, 503, "team_config_unavailable", "team configuration is unavailable")
-			return
 		}
 		if err != nil {
 			slog.Warn(
@@ -181,7 +166,7 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		case agentResourcePro:
 			hasPro = !quotaStatus.gateEnabled || !quotaStatus.highSpeedExhausted
 			hasMedia = !quotaStatus.gateEnabled || !quotaStatus.vpsExhausted
-		case agentResourceCustom, agentResourceTeam:
+		case agentResourceCustom:
 			hasCustom = true
 		default:
 			hasMedia = true

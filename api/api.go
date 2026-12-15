@@ -102,51 +102,51 @@ type session struct {
 }
 
 type handler struct {
-	store                     store.Store
-	mu                        sync.RWMutex
-	sessionTTL                time.Duration
-	mfaChallenges             map[string]mfaChallenge
-	mfaMu                     sync.RWMutex
-	mfaChallengeTTL           time.Duration
-	totpIssuer                string
-	emailSender               EmailSender
-	emailSenderConfigured     bool
-	emailWorkerContext        context.Context
-	emailVerificationEnabled  bool
-	registrationMode          string
-	verificationTTL           time.Duration
-	verifications             map[string]emailVerification
-	verificationMu            sync.RWMutex
-	registrationVerifications map[string]registrationVerification
-	registrationMu            sync.RWMutex
-	resetTTL                  time.Duration
-	reactivationCodes         map[string]accountReactivationCode
-	reactivationCodeMu        sync.RWMutex
-	oauthExchangeTTL          time.Duration
-	metricsProvider           service.UserMetricsProvider
-	agentStatusReader         agentStatusReader
-	tokenService              *auth.TokenService
-	oauthProviders            map[string]auth.OAuthProvider
-	oauthFrontendURL          string
-	publicURL                 string
-	xworkmateVaultService     xworkmateVaultService
-	xrayConfigRenderer        func(*store.User) (string, string, []string, error)
-	agentRegistry                    agentRegistry
-	agentManagedConfigPath           string
-	overlayService                   *overlay.Service
-	disableLegacyOverlayRoutes       bool
-	disableLegacyAgentServerRoutes   bool
+	store                             store.Store
+	mu                                sync.RWMutex
+	sessionTTL                        time.Duration
+	mfaChallenges                     map[string]mfaChallenge
+	mfaMu                             sync.RWMutex
+	mfaChallengeTTL                   time.Duration
+	totpIssuer                        string
+	emailSender                       EmailSender
+	emailSenderConfigured             bool
+	emailWorkerContext                context.Context
+	emailVerificationEnabled          bool
+	registrationMode                  string
+	verificationTTL                   time.Duration
+	verifications                     map[string]emailVerification
+	verificationMu                    sync.RWMutex
+	registrationVerifications         map[string]registrationVerification
+	registrationMu                    sync.RWMutex
+	resetTTL                          time.Duration
+	reactivationCodes                 map[string]accountReactivationCode
+	reactivationCodeMu                sync.RWMutex
+	oauthExchangeTTL                  time.Duration
+	metricsProvider                   service.UserMetricsProvider
+	agentStatusReader                 agentStatusReader
+	tokenService                      *auth.TokenService
+	oauthProviders                    map[string]auth.OAuthProvider
+	oauthFrontendURL                  string
+	publicURL                         string
+	xworkmateVaultService             xworkmateVaultService
+	xrayConfigRenderer                func(*store.User) (string, string, []string, error)
+	agentRegistry                     agentRegistry
+	agentManagedConfigPath            string
+	overlayService                    *overlay.Service
+	disableLegacyOverlayRoutes        bool
+	disableLegacyAgentServerRoutes    bool
 	disableLegacyMarketingEmailRoutes bool
-	agentUsersCacheTTL               time.Duration
-	agentUsersCacheMu                sync.Mutex
-	agentUsersCache                  map[string]cachedAgentUsersEntry
-	db                               *gorm.DB
-	dbHealth                  func(context.Context) error
-	stripe                    *stripeClient
-	stripeDefaultProfile      string
-	stripeProfiles            map[string]*stripeClient
-	bridgeCredentials         map[string]memoryBridgeCredential
-	taskSessions              tasksession.Store
+	agentUsersCacheTTL                time.Duration
+	agentUsersCacheMu                 sync.Mutex
+	agentUsersCache                   map[string]cachedAgentUsersEntry
+	db                                *gorm.DB
+	dbHealth                          func(context.Context) error
+	stripe                            *stripeClient
+	stripeDefaultProfile              string
+	stripeProfiles                    map[string]*stripeClient
+	bridgeCredentials                 map[string]memoryBridgeCredential
+	taskSessions                      tasksession.Store
 
 	// Enumeration resistance for login and registration. Both flows tell an
 	// anonymous caller whether an email is already registered
@@ -1667,7 +1667,11 @@ func (h *handler) login(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "authentication_failed", "failed to authenticate user")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -1940,7 +1944,11 @@ func (h *handler) refreshToken(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2009,7 +2017,11 @@ func (h *handler) exchangeToken(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2070,7 +2082,11 @@ func (h *handler) session(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load session user"})
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2143,7 +2159,7 @@ func (h *handler) requireAuthenticatedUser(c *gin.Context) (*store.User, bool) {
 		respondError(c, http.StatusInternalServerError, "session_user_lookup_failed", "failed to load session user")
 		return nil, false
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return nil, false
 	}
 
@@ -3780,10 +3796,6 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 		return
 	}
 
-	if !store.IsRootRole(actor.Role) && !sameNetworkTeamRoles(user.Groups, req.Groups) {
-		respondError(c, 403, "root_required", "only root can change team administrator groups")
-		return
-	}
 	hasWhitelistBefore := store.IsWhitelistFreeMember(user)
 	hasTrialBefore := store.IsOneTimeTrialMember(user)
 	currentPlanGroup := store.MonthlyQuotaGroup(user)

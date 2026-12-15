@@ -43,12 +43,7 @@ func (h *handler) archiveInactiveFreeUser(ctx context.Context, user *store.User)
 	if lastActivity.IsZero() || time.Since(lastActivity) < freeAccountArchiveAfter {
 		return nil
 	}
-
-	access, err := h.networkAccessFor(ctx, user.ID)
-	if err != nil {
-		return err
-	}
-	if access.Mode == "dedicated" && access.Allowed {
+	if isCustomDedicatedUser(user, "") {
 		return nil
 	}
 

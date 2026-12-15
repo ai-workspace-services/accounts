@@ -50,7 +50,7 @@ func (h *handler) ensureFreeQuotaPeriod(ctx context.Context, user *store.User, n
 }
 
 func (h *handler) quotaExhaustedForAgentScope(ctx context.Context, user *store.User, scope agentproto.UserScope, groups []string) (bool, error) {
-	if scope.ResourceClass == agentResourceCustom || scope.ResourceClass == agentResourceTeam {
+	if scope.ResourceClass == agentResourceCustom {
 		return false, nil
 	}
 	if hasMediaPassthroughAgentGroup(groups) {
@@ -73,11 +73,6 @@ func (h *handler) quotaProfileAndStateForUser(ctx context.Context, user *store.U
 	// Custom-Dedicated and Media-Pool media pass-through entitlements are unlimited.
 	if isCustomDedicatedUser(user, "") || hasMediaPassthroughEntitlement(user, "") {
 		return nil, nil, true, nil
-	}
-	if _, ok := h.store.(store.NetworkTeamStore); ok {
-		if access, err := h.networkAccessFor(ctx, user.ID); err == nil && access.Mode == "dedicated" && access.Allowed {
-			return nil, nil, true, nil
-		}
 	}
 	if !store.IsMonthlyQuotaLimitMember(user) {
 		return nil, nil, true, nil
