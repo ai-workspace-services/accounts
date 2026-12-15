@@ -1026,6 +1026,9 @@ func (h *handler) networkAccessForUser(ctx context.Context, user *store.User) (n
 		access.Allowed = false
 		return access, nil
 	}
+	if store.HasReviewAccess(user) {
+		return networkAccess{AccountID: user.ID, Mode: "personal", Allowed: true}, nil
+	}
 	blocked, err := h.proxyBlockedIDs(ctx)
 	if err != nil {
 		return access, err

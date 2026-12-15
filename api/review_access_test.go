@@ -295,3 +295,54 @@ func TestReviewDedicatedPlanContractAndLegacyNodeID(t *testing.T) {
 		t.Fatalf("expected single pinned US pool, got %+v", pools)
 	}
 }
+
+func TestReviewIgnoresStaleDedicatedTeamMembership(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	u := &store.User{
+		ID:            "review-team-user",
+		Name:          "review",
+		Email:         store.ReviewEmail,
+		Active:        true,
+		EmailVerified: true,
+		ProxyUUID:     "11111111-1111-4111-8111-111111111111",
+		Groups:        []string{store.ReviewGroup},
+	}
+	setReviewPin(t, u.ID)
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.(store.NetworkTeamStore).PutNetworkMembership(ctx, store.NetworkMembership{
+		UserID:        u.ID,
+		DedicatedOnly: true,
+		Configured:    true,
+	}, &store.AuditLog{}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := handler{store: st}
+	access, err := h.networkAccessForUser(ctx, u)
+	if err != nil {
+		t.Fatalf("networkAccessForUser err=%v", err)
+	}
+	if access.Mode != "personal" || !access.Allowed {
+		t.Fatalf("expected personal allowed access for active review user, got %+v", access)
+	}
+
+	legacyUS := agentserver.Identity{ID: reviewEntry, NodeID: "", Groups: []string{"resource:plus"}}
+	clients, _, err := h.authorizedAgentClientsForIdentity(ctx, legacyUS, "")
+	if err != nil || len(clients) != 1 {
+		t.Fatalf("expected 1 client on US node despite stale team membership, got %d err=%v", len(clients), err)
+	}
+
+	now := time.Now().UTC()
+	reader := stubAgentStatusReader{statuses: []agentserver.StatusSnapshot{{
+		Agent:     legacyUS,
+		UpdatedAt: now,
+		Report:    agentproto.StatusReport{Role: "agent-proxy", Healthy: true, Xray: agentproto.XrayStatus{Running: true, Region: "us", EntryPoint: reviewEntry}},
+	}}}
+	pools := regionalPoolsForUser(reader, access, u, "review", now)
+	if len(pools) != 1 || pools[0].Entry != reviewEntry {
+		t.Fatalf("expected single pinned US pool, got %+v", pools)
+	}
+}
