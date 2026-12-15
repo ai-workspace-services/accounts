@@ -102,51 +102,51 @@ type session struct {
 }
 
 type handler struct {
-	store                     store.Store
-	mu                        sync.RWMutex
-	sessionTTL                time.Duration
-	mfaChallenges             map[string]mfaChallenge
-	mfaMu                     sync.RWMutex
-	mfaChallengeTTL           time.Duration
-	totpIssuer                string
-	emailSender               EmailSender
-	emailSenderConfigured     bool
-	emailWorkerContext        context.Context
-	emailVerificationEnabled  bool
-	registrationMode          string
-	verificationTTL           time.Duration
-	verifications             map[string]emailVerification
-	verificationMu            sync.RWMutex
-	registrationVerifications map[string]registrationVerification
-	registrationMu            sync.RWMutex
-	resetTTL                  time.Duration
-	reactivationCodes         map[string]accountReactivationCode
-	reactivationCodeMu        sync.RWMutex
-	oauthExchangeTTL          time.Duration
-	metricsProvider           service.UserMetricsProvider
-	agentStatusReader         agentStatusReader
-	tokenService              *auth.TokenService
-	oauthProviders            map[string]auth.OAuthProvider
-	oauthFrontendURL          string
-	publicURL                 string
-	xworkmateVaultService     xworkmateVaultService
-	xrayConfigRenderer        func(*store.User) (string, string, []string, error)
-	agentRegistry                    agentRegistry
-	agentManagedConfigPath           string
-	overlayService                   *overlay.Service
-	disableLegacyOverlayRoutes       bool
-	disableLegacyAgentServerRoutes   bool
+	store                             store.Store
+	mu                                sync.RWMutex
+	sessionTTL                        time.Duration
+	mfaChallenges                     map[string]mfaChallenge
+	mfaMu                             sync.RWMutex
+	mfaChallengeTTL                   time.Duration
+	totpIssuer                        string
+	emailSender                       EmailSender
+	emailSenderConfigured             bool
+	emailWorkerContext                context.Context
+	emailVerificationEnabled          bool
+	registrationMode                  string
+	verificationTTL                   time.Duration
+	verifications                     map[string]emailVerification
+	verificationMu                    sync.RWMutex
+	registrationVerifications         map[string]registrationVerification
+	registrationMu                    sync.RWMutex
+	resetTTL                          time.Duration
+	reactivationCodes                 map[string]accountReactivationCode
+	reactivationCodeMu                sync.RWMutex
+	oauthExchangeTTL                  time.Duration
+	metricsProvider                   service.UserMetricsProvider
+	agentStatusReader                 agentStatusReader
+	tokenService                      *auth.TokenService
+	oauthProviders                    map[string]auth.OAuthProvider
+	oauthFrontendURL                  string
+	publicURL                         string
+	xworkmateVaultService             xworkmateVaultService
+	xrayConfigRenderer                func(*store.User) (string, string, []string, error)
+	agentRegistry                     agentRegistry
+	agentManagedConfigPath            string
+	overlayService                    *overlay.Service
+	disableLegacyOverlayRoutes        bool
+	disableLegacyAgentServerRoutes    bool
 	disableLegacyMarketingEmailRoutes bool
-	agentUsersCacheTTL               time.Duration
-	agentUsersCacheMu                sync.Mutex
-	agentUsersCache                  map[string]cachedAgentUsersEntry
-	db                               *gorm.DB
-	dbHealth                  func(context.Context) error
-	stripe                    *stripeClient
-	stripeDefaultProfile      string
-	stripeProfiles            map[string]*stripeClient
-	bridgeCredentials         map[string]memoryBridgeCredential
-	taskSessions              tasksession.Store
+	agentUsersCacheTTL                time.Duration
+	agentUsersCacheMu                 sync.Mutex
+	agentUsersCache                   map[string]cachedAgentUsersEntry
+	db                                *gorm.DB
+	dbHealth                          func(context.Context) error
+	stripe                            *stripeClient
+	stripeDefaultProfile              string
+	stripeProfiles                    map[string]*stripeClient
+	bridgeCredentials                 map[string]memoryBridgeCredential
+	taskSessions                      tasksession.Store
 
 	// Enumeration resistance for login and registration. Both flows tell an
 	// anonymous caller whether an email is already registered
@@ -690,6 +690,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		authProtected.POST("/admin/email-dispatch", h.dispatchEmails)
 		authProtected.GET("/admin/email-onboarding", h.getEmailOnboarding)
 		authProtected.PUT("/admin/email-onboarding/:stepId", h.putEmailOnboarding)
+		authProtected.POST("/admin/email-onboarding-batch/preview", h.previewEmailOnboardingBatch)
+		authProtected.POST("/admin/email-onboarding-batch/send", h.sendEmailOnboardingBatch)
 		authProtected.GET("/admin/email-suppressions", h.manageEmailSuppressions)
 		authProtected.PUT("/admin/email-suppressions", h.manageEmailSuppressions)
 		authProtected.GET("/admin/email-management", emailPreferencePrivacy, h.getEmailManagement)
