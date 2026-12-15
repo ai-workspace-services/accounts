@@ -56,8 +56,8 @@ func TestManualReviewRotation(t *testing.T) {
 			t.Fatalf("group update %d: %s", w.Code, w.Body.String())
 		}
 	}
-	editGroups("other", `["segment:xconnect:review"]`, 403)
-	editGroups("admin", `["segment:xconnect:review"]`, 200)
+	editGroups("other", `["Review"]`, 403)
+	editGroups("admin", `["Review"]`, 200)
 	target, _ := st.GetUserByID(ctx, "review")
 	if !store.HasReviewAccess(target) {
 		t.Fatal("admin grant failed")
@@ -84,7 +84,7 @@ func TestManualReviewRotation(t *testing.T) {
 	}
 }
 func TestReviewNodeBinding(t *testing.T) {
-	t.Setenv("XCONNECT_REVIEW_US_NODE_ID", "jp")
+
 	if !reviewNodeAllowed(reviewEntry, "plus") || reviewNodeAllowed("jp", "plus") || reviewNodeAllowed(reviewEntry, "team") || reviewNodeAllowed("", "pro") {
 		t.Fatal("unexpected node access")
 	}

@@ -69,6 +69,9 @@ func poolXHTTPPath(basePath, _ string) string {
 }
 
 func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *store.User, packageName string, now time.Time) []regionalPool {
+	if store.ReviewAccessDisabled(user) {
+		return nil
+	}
 	wantClass := effectiveAgentResourceClass(access, user, packageName)
 	wantTeam := strings.TrimSpace(access.TeamID)
 	customAllowed := wantClass == agentResourceCustom || (access.Mode != "dedicated" && isCustomDedicatedUser(user, packageName))

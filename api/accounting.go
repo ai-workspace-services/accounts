@@ -652,6 +652,9 @@ func networkAccessPresentation(user *store.User, profile *store.AccountBillingPr
 	if profile != nil && strings.EqualFold(strings.TrimSpace(profile.PackageName), "paused") {
 		return "paused", "subscription_required"
 	}
+	if store.ReviewAccessDisabled(user) {
+		return "paused", "review_disabled"
+	}
 	if reviewQuotaPause(user, quota) {
 		return "active", ""
 	}

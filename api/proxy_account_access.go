@@ -10,6 +10,9 @@ import (
 )
 
 func (h *handler) proxyAccountBlocked(ctx context.Context, user *store.User) (bool, error) {
+	if store.ReviewAccessDisabled(user) {
+		return true, nil
+	}
 	// Reconcile calendar grants before inspecting blocked IDs. Otherwise an
 	// exhausted account can never reach the subsequent config/renewal checks.
 	if err := h.ensureFreeQuotaPeriod(ctx, user, time.Now().UTC()); err != nil {

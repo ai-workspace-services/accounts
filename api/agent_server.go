@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-
 	"sort"
 	"strings"
 	"time"
@@ -170,7 +169,7 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 	}
 	now := time.Now().UTC()
 	for _, u := range users {
-		if store.HasReviewAccess(&u) && !reviewNodeAllowed(nodeID, scope.ResourceClass) {
+		if store.IsReviewTarget(&u) && (!store.HasReviewAccess(&u) || !reviewNodeAllowed(nodeID, scope.ResourceClass)) {
 			continue
 		}
 		access := accessFromNetworkMembership(memberByUser[u.ID], teams, now)
@@ -274,7 +273,8 @@ func (h *handler) authorizedAgentClientsForIdentity(ctx context.Context, identit
 }
 
 func (h *handler) authorizedAgentClientsForIdentityWithPolicy(ctx context.Context, identity agentserver.Identity, rawAllowedEmails string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
-	if h.agentUsersCacheTTL > 0 {
+	// Recheck review membership on each US node pull, including across replicas.
+	if h.agentUsersCacheTTL > 0 && identity.NodeID != reviewEntry {
 		key := identity.ID + "\x00" + identity.NodeID + "\x00" + strings.Join(identity.Groups, ",") + "\x00" + rawAllowedEmails
 		now := time.Now()
 		h.agentUsersCacheMu.Lock()
@@ -397,7 +397,7 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 	now := time.Now().UTC()
 	out := make([]xrayconfig.Client, 0)
 	for _, u := range users {
-		if store.HasReviewAccess(&u) {
+		if store.IsReviewTarget(&u) {
 			continue
 		}
 		grant, ok := store.ActiveAgentFreeGrant(&u, nodeID, now)

@@ -10,7 +10,7 @@ import (
 )
 
 func TestReviewAccess(t *testing.T) {
-	u := &store.User{ID: "review-id", Email: "review@svc.plus", Active: true, EmailVerified: true, Groups: []string{store.WhitelistFreeQuotaGroup}}
+	u := &store.User{ID: "review-id", Email: "review@svc.plus", Active: true, EmailVerified: true, Groups: []string{store.WhitelistFreeQuotaGroup, "review", "segment:xconnect:review"}}
 	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
 	if store.HasReviewAccess(u) {
 		t.Fatal("missing group")
@@ -56,5 +56,41 @@ func TestReviewNodeSelectionAndAuthorization(t *testing.T) {
 				t.Fatalf("node %q entry %q pools=%d", id, entry, len(pools))
 			}
 		}
+	}
+}
+
+func TestReviewDisabledOverridesNodeEmailAndFreeAccess(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	u := &store.User{ID: "review", Name: "review", Active: true, EmailVerified: true, Email: "review@svc.plus", ProxyUUID: "11111111-1111-4111-8111-111111111111", Groups: []string{"Beta", "Review", "segment:whitelist:free", "User"}}
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	h := handler{store: st, agentUsersCacheTTL: time.Hour}
+	identity := agentserver.Identity{ID: "runtime", NodeID: reviewEntry, Groups: []string{"resource:pro", unionEmailPrefix + u.Email, "node-email-policy:" + agentproto.PublicEmailUnionPolicy}}
+	check := func(want int) {
+		t.Helper()
+		clients, _, err := h.authorizedAgentClientsForIdentity(ctx, identity, "")
+		if err != nil || len(clients) != want {
+			t.Fatalf("clients=%d want=%d err=%v", len(clients), want, err)
+		}
+	}
+	check(1)
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", "")
+	check(0)
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	u.Groups = []string{"Beta", "segment:whitelist:free", "User"}
+	if err := st.UpdateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if publicUnionEmailMatches(identity.Groups, u) {
+		t.Fatal("email bypass")
+	}
+	identity.Groups = []string{"resource:free"}
+	check(0)
+	if blocked, err := h.proxyAccountBlocked(ctx, u); err != nil || !blocked {
+		t.Fatal("sync allowed")
 	}
 }

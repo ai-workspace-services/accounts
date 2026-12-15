@@ -33,6 +33,9 @@ func publicUnionEmails(groups []string) []string {
 	return normalized
 }
 func publicUnionEmailMatches(groups []string, user *store.User) bool {
+	if store.IsReviewTarget(user) {
+		return false
+	}
 	emails := publicUnionEmails(groups)
 	return len(emails) > 0 && agentEmailAllowed(emails, user)
 }

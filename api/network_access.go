@@ -1022,7 +1022,7 @@ func (h *handler) networkAccessForUser(ctx context.Context, user *store.User) (n
 	if err != nil {
 		return access, err
 	}
-	if !user.Active || !store.AccountAccessVerified(user) {
+	if store.ReviewAccessDisabled(user) || !user.Active || !store.AccountAccessVerified(user) {
 		access.Allowed = false
 		return access, nil
 	}
