@@ -179,6 +179,34 @@ func ListEmailDeliveries(ctx context.Context, campaignID string) ([]model.EmailD
 	err := q.Order("created_at DESC, id DESC").Limit(100).Find(&rows).Error
 	return rows, err
 }
+func defaultOnboardingSteps(now time.Time) []model.EmailOnboardingStep {
+	return []model.EmailOnboardingStep{
+		{ID: "hello", Version: 1, Enabled: true, Subject: "Hello, welcome to XWorkmate", Body: "Your account is ready. Review account settings, security options and your current plan to get started.", DelayHours: 0, MaxAgeHours: 24, ActivatedAt: now},
+		{ID: "first_steps", Version: 1, Enabled: true, Subject: "Your first steps", Body: "Open the regional entry pool, choose an entry available to your account, and connect in the app.", DelayHours: 24, MaxAgeHours: 72, ActivatedAt: now},
+		{ID: "discover_more", Version: 1, Enabled: false, Subject: "Discover more", Body: "After basic setup, visit integrations to connect the services you use.", DelayHours: 72, MaxAgeHours: 168, SkipPaidSubscribers: true, ActivatedAt: now},
+	}
+}
+func ListOnboardingStepsReadOnly(ctx context.Context) ([]model.EmailOnboardingStep, error) {
+	d := currentDB()
+	if d == nil {
+		return nil, ErrServiceDBNotInitialized
+	}
+	rows := []model.EmailOnboardingStep{}
+	if err := d.WithContext(ctx).Order("delay_hours ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	existing := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		existing[r.ID] = struct{}{}
+	}
+	defaults := defaultOnboardingSteps(time.Now().UTC())
+	for _, def := range defaults {
+		if _, ok := existing[def.ID]; !ok {
+			rows = append(rows, def)
+		}
+	}
+	return rows, nil
+}
 func ListOnboardingSteps(ctx context.Context) ([]model.EmailOnboardingStep, error) {
 	d := currentDB()
 	if d == nil {
@@ -192,12 +220,7 @@ func ListOnboardingSteps(ctx context.Context) ([]model.EmailOnboardingStep, erro
 	for _, r := range rows {
 		existing[r.ID] = struct{}{}
 	}
-	now := time.Now().UTC()
-	defaults := []model.EmailOnboardingStep{
-		{ID: "hello", Version: 1, Enabled: true, Subject: "Hello, welcome to XWorkmate", Body: "Your account is ready. Review account settings, security options and your current plan to get started.", DelayHours: 0, ActivatedAt: now},
-		{ID: "first_steps", Version: 1, Enabled: true, Subject: "Your first steps", Body: "Open the regional entry pool, choose an entry available to your account, and connect in the app.", DelayHours: 24, ActivatedAt: now},
-		{ID: "discover_more", Version: 1, Enabled: true, Subject: "Discover more", Body: "After basic setup, visit integrations to connect the services you use.", DelayHours: 72, ActivatedAt: now},
-	}
+	defaults := defaultOnboardingSteps(time.Now().UTC())
 	inserted := false
 	for i := range defaults {
 		if _, ok := existing[defaults[i].ID]; ok {
@@ -214,14 +237,44 @@ func ListOnboardingSteps(ctx context.Context) ([]model.EmailOnboardingStep, erro
 	err := d.WithContext(ctx).Order("delay_hours ASC, id ASC").Find(&rows).Error
 	return rows, err
 }
-func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor string) error {
+func ValidateOnboardingStep(s model.EmailOnboardingStep) error {
 	if s.ID != "hello" && s.ID != "first_steps" && s.ID != "discover_more" {
 		return errors.New("invalid onboarding step")
 	}
 	if s.DelayHours < 0 || s.DelayHours > 720 || (s.ID == "hello" && s.DelayHours != 0) || (s.ID != "hello" && s.DelayHours < 24) {
 		return errors.New("Hello is immediate; tutorial delay must be 24–720 hours")
 	}
+	if s.MaxAgeHours != 0 && (s.MaxAgeHours <= s.DelayHours || s.MaxAgeHours > 720) {
+		return errors.New("maxAgeHours must be 0 or greater than delayHours and at most 720")
+	}
+	if s.ID == "discover_more" && !s.SkipPaidSubscribers {
+		return errors.New("discover_more must skip paid subscribers")
+	}
 	if err := ValidateEmailContent(s.Subject, s.Body, s.ActionLabel, s.ActionURL); err != nil {
+		return err
+	}
+	hasSubjectEn := strings.TrimSpace(s.SubjectEn) != ""
+	hasBodyEn := strings.TrimSpace(s.BodyEn) != ""
+	if (s.SubjectEn != "" && !hasSubjectEn) || (s.BodyEn != "" && !hasBodyEn) || (hasSubjectEn != hasBodyEn) {
+		return errors.New("subjectEn and bodyEn must either both be empty or both be non-empty")
+	}
+	if len(s.SubjectEn) > 200 || strings.ContainsAny(s.SubjectEn, "\r\n") {
+		return errors.New("English subject must be at most 200 bytes without line breaks")
+	}
+	if len(s.BodyEn) > 12000 {
+		return errors.New("English body must be at most 12000 bytes")
+	}
+	if len(s.ActionLabelEn) > 120 || (s.ActionLabelEn != "" && strings.TrimSpace(s.ActionLabelEn) == "") {
+		return errors.New("English action label must be at most 120 bytes")
+	}
+	if s.ActionLabelEn != "" && s.ActionURL == "" {
+		return errors.New("actionLabelEn requires actionUrl")
+	}
+	return nil
+}
+
+func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor string) error {
+	if err := ValidateOnboardingStep(s); err != nil {
 		return err
 	}
 	d := currentDB()
@@ -258,7 +311,23 @@ func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor 
 			}
 			return nil
 		}
-		result := tx.Model(&model.EmailOnboardingStep{}).Where("id = ? AND version = ?", s.ID, s.Version).Updates(map[string]any{"version": s.Version + 1, "enabled": s.Enabled, "subject": s.Subject, "body": s.Body, "action_label": s.ActionLabel, "action_url": s.ActionURL, "delay_hours": s.DelayHours, "activated_at": s.ActivatedAt, "updated_by": actor, "updated_at": now})
+		result := tx.Model(&model.EmailOnboardingStep{}).Where("id = ? AND version = ?", s.ID, s.Version).Updates(map[string]any{
+			"version":               s.Version + 1,
+			"enabled":               s.Enabled,
+			"subject":               s.Subject,
+			"body":                  s.Body,
+			"action_label":          s.ActionLabel,
+			"action_url":            s.ActionURL,
+			"subject_en":            s.SubjectEn,
+			"body_en":               s.BodyEn,
+			"action_label_en":       s.ActionLabelEn,
+			"delay_hours":           s.DelayHours,
+			"max_age_hours":         s.MaxAgeHours,
+			"skip_paid_subscribers": s.SkipPaidSubscribers,
+			"activated_at":          s.ActivatedAt,
+			"updated_by":            actor,
+			"updated_at":            now,
+		})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -269,14 +338,42 @@ func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor 
 	})
 }
 func InsertEmailDeliveries(ctx context.Context, rows []model.EmailDelivery) error {
+	_, err := InsertEmailDeliveriesCount(ctx, rows)
+	return err
+}
+func InsertEmailDeliveriesCount(ctx context.Context, rows []model.EmailDelivery) (int, error) {
 	if len(rows) == 0 {
-		return nil
+		return 0, nil
 	}
 	d := currentDB()
 	if d == nil {
-		return ErrServiceDBNotInitialized
+		return 0, ErrServiceDBNotInitialized
 	}
-	return d.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 100).Error
+	var inserted int64
+	for start := 0; start < len(rows); start += 100 {
+		end := start + 100
+		if end > len(rows) {
+			end = len(rows)
+		}
+		batch := rows[start:end]
+		result := d.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&batch)
+		if result.Error != nil {
+			return int(inserted), result.Error
+		}
+		inserted += result.RowsAffected
+	}
+	return int(inserted), nil
+}
+func OnboardingDeliveryExists(ctx context.Context, stepID, userID string) (bool, error) {
+	d := currentDB()
+	if d == nil {
+		return false, ErrServiceDBNotInitialized
+	}
+	var n int64
+	err := d.WithContext(ctx).Model(&model.EmailDelivery{}).
+		Where("campaign_id = ? AND step_id = ? AND user_id = ?", "", stepID, userID).
+		Count(&n).Error
+	return n > 0, err
 }
 func EmailSuppressed(ctx context.Context, email string) (bool, error) {
 	d := currentDB()
@@ -499,9 +596,6 @@ func OnboardingPredecessorSent(ctx context.Context, row model.EmailDelivery) (bo
 	previous := ""
 	if row.StepID == "first_steps" {
 		previous = "hello"
-	}
-	if row.StepID == "discover_more" {
-		previous = "first_steps"
 	}
 	if previous == "" {
 		return true, nil

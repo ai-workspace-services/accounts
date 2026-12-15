@@ -25,11 +25,13 @@ var ErrEmailPreferenceConflict = errors.New("email preferences changed; reload a
 var ErrInvalidEmailPreferenceToken = errors.New("invalid or expired email preference link")
 
 type EmailManagementSettings struct {
-	Version       uint64 `json:"version"`
-	CompanyName   string `json:"companyName"`
-	PostalAddress string `json:"postalAddress"`
-	ContactEmail  string `json:"contactEmail"`
-	ConsoleURL    string `json:"consoleUrl"`
+	Version              uint64     `json:"version"`
+	CompanyName          string     `json:"companyName"`
+	PostalAddress        string     `json:"postalAddress"`
+	ContactEmail         string     `json:"contactEmail"`
+	ConsoleURL           string     `json:"consoleUrl"`
+	SlackInviteURL       string     `json:"slackInviteUrl"`
+	SlackInviteExpiresAt *time.Time `json:"slackInviteExpiresAt"`
 }
 
 type EmailPreferences struct {
@@ -50,7 +52,7 @@ func GetEmailManagementSettings(ctx context.Context) (EmailManagementSettings, e
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return EmailManagementSettings{}, nil
 	}
-	return EmailManagementSettings{row.Version, row.CompanyName, row.PostalAddress, row.ContactEmail, row.ConsoleURL}, err
+	return EmailManagementSettings{row.Version, row.CompanyName, row.PostalAddress, row.ContactEmail, row.ConsoleURL, row.SlackInviteURL, row.SlackInviteExpiresAt}, err
 }
 
 func ValidateEmailManagementSettings(s EmailManagementSettings) (EmailManagementSettings, error) {
@@ -69,6 +71,24 @@ func ValidateEmailManagementSettings(s EmailManagementSettings) (EmailManagement
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return s, errors.New("console URL must be an HTTPS origin")
 	}
+	s.SlackInviteURL = strings.TrimSpace(s.SlackInviteURL)
+	if s.SlackInviteURL != "" {
+		if strings.ContainsAny(s.SlackInviteURL, "\r\n") {
+			return s, errors.New("Slack invite URL must not contain line breaks")
+		}
+		su, err := url.Parse(s.SlackInviteURL)
+		host := ""
+		if su != nil {
+			host = strings.ToLower(su.Hostname())
+		}
+		if err != nil || su.Scheme != "https" || su.User != nil || (host != "join.slack.com" && !(strings.HasSuffix(host, ".slack.com") && len(host) > len(".slack.com"))) {
+			return s, errors.New("Slack invite URL must be an HTTPS slack.com URL")
+		}
+	}
+	if s.SlackInviteExpiresAt != nil {
+		t := s.SlackInviteExpiresAt.UTC()
+		s.SlackInviteExpiresAt = &t
+	}
 	return s, nil
 }
 
@@ -81,7 +101,18 @@ func SaveEmailManagementSettings(ctx context.Context, s EmailManagementSettings,
 	if d == nil {
 		return s, ErrServiceDBNotInitialized
 	}
-	row := model.EmailManagementSetting{ID: "default", Version: s.Version + 1, CompanyName: s.CompanyName, PostalAddress: s.PostalAddress, ContactEmail: s.ContactEmail, ConsoleURL: s.ConsoleURL, UpdatedBy: actor, UpdatedAt: time.Now().UTC()}
+	row := model.EmailManagementSetting{
+		ID:                   "default",
+		Version:              s.Version + 1,
+		CompanyName:          s.CompanyName,
+		PostalAddress:        s.PostalAddress,
+		ContactEmail:         s.ContactEmail,
+		ConsoleURL:           s.ConsoleURL,
+		SlackInviteURL:       s.SlackInviteURL,
+		SlackInviteExpiresAt: s.SlackInviteExpiresAt,
+		UpdatedBy:            actor,
+		UpdatedAt:            time.Now().UTC(),
+	}
 	err = d.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if s.Version == 0 {
 			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
@@ -93,7 +124,17 @@ func SaveEmailManagementSettings(ctx context.Context, s EmailManagementSettings,
 			}
 			return nil
 		}
-		result := tx.Model(&model.EmailManagementSetting{}).Where("id = ? AND version = ?", "default", s.Version).Updates(map[string]any{"version": row.Version, "company_name": row.CompanyName, "postal_address": row.PostalAddress, "contact_email": row.ContactEmail, "console_url": row.ConsoleURL, "updated_by": actor, "updated_at": row.UpdatedAt})
+		result := tx.Model(&model.EmailManagementSetting{}).Where("id = ? AND version = ?", "default", s.Version).Updates(map[string]any{
+			"version":                 row.Version,
+			"company_name":            row.CompanyName,
+			"postal_address":          row.PostalAddress,
+			"contact_email":           row.ContactEmail,
+			"console_url":             row.ConsoleURL,
+			"slack_invite_url":        row.SlackInviteURL,
+			"slack_invite_expires_at": row.SlackInviteExpiresAt,
+			"updated_by":              actor,
+			"updated_at":              row.UpdatedAt,
+		})
 		if result.Error != nil {
 			return result.Error
 		}

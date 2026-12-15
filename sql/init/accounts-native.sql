@@ -6,7 +6,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 --
 
 
--- Dumped from database version 17.11 (Homebrew)
+-- Dumped from database version 17.11 (Debian 17.11-1.pgdg13+2)
 -- Dumped by pg_dump version 17.11 (Homebrew)
 
 SET idle_in_transaction_session_timeout = 0;
@@ -564,7 +564,9 @@ CREATE TABLE public.email_management_settings (
     contact_email text NOT NULL,
     console_url text NOT NULL,
     updated_by text NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    slack_invite_url text DEFAULT ''::text NOT NULL,
+    slack_invite_expires_at timestamp with time zone
 );
 
 
@@ -583,7 +585,12 @@ CREATE TABLE public.email_onboarding_steps (
     delay_hours bigint NOT NULL,
     activated_at timestamp with time zone NOT NULL,
     updated_by text NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    subject_en text DEFAULT ''::text NOT NULL,
+    body_en text DEFAULT ''::text NOT NULL,
+    action_label_en text DEFAULT ''::text NOT NULL,
+    max_age_hours bigint DEFAULT 0 NOT NULL,
+    skip_paid_subscribers boolean DEFAULT false NOT NULL
 );
 
 

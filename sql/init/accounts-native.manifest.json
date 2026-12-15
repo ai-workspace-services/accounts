@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "migration_version": 2026120901,
-  "schema_sha256": "4a99f7dffa08d296ac637b505287bc6cf2a8b80aa4b2202721aa4bbc0c5ce4aa",
+  "migration_version": 2026121501,
+  "schema_sha256": "26950c1a17b0be95b5f574bededd5228c86408a6fc0915a5c489813b5fa82eba",
   "business_table_count": 80,
   "source_files": [
     {
@@ -14,11 +14,11 @@
     },
     {
       "path": "internal/model/email_campaigns.go",
-      "sha256": "e38f5da25c297ed28e4c3d739655c30aa9d62ac9ce328e0f5747a5fbfbe70dda"
+      "sha256": "52ce2201f7b9b6bcaa2bbca2f09899aa5baee75bbecd06f043a8a94d2a8c2be4"
     },
     {
       "path": "internal/model/email_preferences.go",
-      "sha256": "23fe94b8eb75d5cd61df54a3ca1a318b159522b9811bd4021fcb5c807793b734"
+      "sha256": "48debe03f486f61043461d046014448a061ed486fefcfd7e223b750e337fa37f"
     },
     {
       "path": "internal/model/homepage_video_setting.go",
@@ -175,6 +175,10 @@
     {
       "path": "sql/migrations/2026120901_proxy_pause_provenance.up.sql",
       "sha256": "96301b555def0b4c7bfb1e91fabea1e23c6058e258459a40dc33dd80696fb7be"
+    },
+    {
+      "path": "sql/migrations/2026121501_email_onboarding_automation.up.sql",
+      "sha256": "61ef4bb39babdae84af4b73c3a5c58d5ea85e143cd40910277a151a174122650"
     },
     {
       "path": "sql/schema.sql",
