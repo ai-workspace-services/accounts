@@ -264,7 +264,7 @@ func TestReviewDedicatedPlanContractAndLegacyNodeID(t *testing.T) {
 		if contract.AssignmentStatus != "assigned" || contract.CurrentPlan == nil {
 			t.Fatalf("expected assigned review plan, got %+v", contract)
 		}
-		if contract.CurrentPlan.PlanID != store.BillingPlanReview || contract.CurrentPlan.PackageName != "review" || !contract.CurrentPlan.Unlimited || contract.CurrentPlan.Source != "review_plan" {
+		if contract.CurrentPlan.PlanID != store.BillingPlanReview || contract.CurrentPlan.PackageName != "review" || contract.CurrentPlan.MaxTrafficBytes != store.DefaultReviewQuotaBytes || !contract.CurrentPlan.Unlimited || contract.CurrentPlan.Source != "review_plan" {
 			t.Fatalf("unexpected review plan contract: %+v", contract.CurrentPlan)
 		}
 	}
@@ -436,5 +436,45 @@ func TestReviewAutoProvisionsMissingProxyUUIDAndBypassesSuspend(t *testing.T) {
 		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), reviewEntry) {
 			t.Fatalf("%s=%d %s", path, rr.Code, rr.Body.String())
 		}
+	}
+
+	// 5. Usage summary restores the 5 GiB default allowance instead of reporting 0 B / 0 B.
+	req = httptest.NewRequest(http.MethodGet, "/api/account/usage/summary", nil)
+	req.Header.Set("Authorization", "Bearer review-sess")
+	rr = httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("/api/account/usage/summary=%d %s", rr.Code, rr.Body.String())
+	}
+	var summary struct {
+		IncludedQuotaBytes     int64  `json:"includedQuotaBytes"`
+		RemainingIncludedQuota int64  `json:"remainingIncludedQuota"`
+		UsedBytes              int64  `json:"usedBytes"`
+		SuspendState           string `json:"suspendState"`
+		QuotaExhausted         bool   `json:"quotaExhausted"`
+		NetworkAccessState     string `json:"networkAccessState"`
+		BillingProfile         struct {
+			IncludedQuotaBytes int64  `json:"includedQuotaBytes"`
+			PackageName        string `json:"packageName"`
+		} `json:"billingProfile"`
+		CurrentPlan struct {
+			MaxTrafficBytes int64 `json:"maxTrafficBytes"`
+			Unlimited       bool  `json:"unlimited"`
+		} `json:"currentPlan"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.IncludedQuotaBytes != store.DefaultReviewQuotaBytes ||
+		summary.RemainingIncludedQuota != store.DefaultReviewQuotaBytes ||
+		summary.UsedBytes != 0 ||
+		summary.SuspendState != "active" ||
+		summary.QuotaExhausted ||
+		summary.NetworkAccessState != "active" ||
+		summary.BillingProfile.IncludedQuotaBytes != store.DefaultReviewQuotaBytes ||
+		summary.BillingProfile.PackageName != "review" ||
+		summary.CurrentPlan.MaxTrafficBytes != store.DefaultReviewQuotaBytes ||
+		!summary.CurrentPlan.Unlimited {
+		t.Fatalf("unexpected review usage summary: %+v", summary)
 	}
 }

@@ -36,12 +36,16 @@ func (h *handler) accountPlanContract(ctx context.Context, profile *store.Accoun
 	result := accountPlanContract{AssignmentStatus: "unassigned"}
 
 	if len(users) > 0 && users[0] != nil && store.HasReviewAccess(users[0]) {
+		reviewQuota := store.DefaultReviewQuotaBytes
+		if profile != nil && profile.IncludedQuotaBytes > 0 {
+			reviewQuota = profile.IncludedQuotaBytes
+		}
 		result.AssignmentStatus = "assigned"
 		result.CurrentPlan = &accountPlanContractPayload{
 			PlanID:          store.BillingPlanReview,
 			DisplayName:     "App Review 专属套餐",
 			PackageName:     "review",
-			MaxTrafficBytes: 0,
+			MaxTrafficBytes: reviewQuota,
 			QuotaCycle:      "unlimited",
 			Unlimited:       true,
 			Assigned:        true,
