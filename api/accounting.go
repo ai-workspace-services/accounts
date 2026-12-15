@@ -232,14 +232,26 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		planContract.CurrentPlan.Source = "temporary_subscription_override"
 	}
 	if store.HasReviewAccess(user) {
+		hasProfileQuota := profileErr == nil && profile != nil && profile.IncludedQuotaBytes > 0
+		if !hasProfileQuota {
+			includedQuota = store.DefaultReviewQuotaBytes
+		}
+		if !hasProfileQuota || quotaErr != nil || quota == nil || (quota.PeriodStart == nil && quota.RemainingIncludedQuota <= 0) {
+			remainingQuota = includedQuota
+			usedBytes = 0
+		} else {
+			if remainingQuota < 0 {
+				remainingQuota = 0
+			} else if remainingQuota > includedQuota {
+				remainingQuota = includedQuota
+			}
+			usedBytes = includedQuota - remainingQuota
+		}
+		usagePercent = float64(usedBytes) / float64(includedQuota) * 100
 		arrears = false
 		arrearsSince = nil
 		suspendState = "active"
 		throttleState = "normal"
-		includedQuota = 0
-		remainingQuota = 0
-		usedBytes = 0
-		usagePercent = 0
 		highSpeedQuota = 0
 		remainingHighSpeedQuota = 0
 		highSpeedUsedBytes = 0
@@ -250,8 +262,10 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 			AccountUUID:        user.ID,
 			PackageName:        "review",
 			PricingRuleVersion: "plan:" + store.BillingPlanReview,
+			IncludedQuotaBytes: includedQuota,
 		}
 		if planContract.CurrentPlan != nil {
+			planContract.CurrentPlan.MaxTrafficBytes = includedQuota
 			planContract.CurrentPlan.Unlimited = true
 			planContract.CurrentPlan.Source = "review_plan"
 		}
