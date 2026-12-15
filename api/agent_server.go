@@ -275,7 +275,7 @@ func (h *handler) authorizedAgentClientsForIdentity(ctx context.Context, identit
 
 func (h *handler) authorizedAgentClientsForIdentityWithPolicy(ctx context.Context, identity agentserver.Identity, rawAllowedEmails string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
 	// Recheck review membership on each US node pull, including across replicas.
-	if h.agentUsersCacheTTL > 0 && identity.NodeID != reviewEntry {
+	if h.agentUsersCacheTTL > 0 && reviewNodeKey(identity.NodeID, identity.ID) != reviewEntry {
 		key := identity.ID + "\x00" + identity.NodeID + "\x00" + strings.Join(identity.Groups, ",") + "\x00" + rawAllowedEmails
 		now := time.Now()
 		h.agentUsersCacheMu.Lock()
@@ -319,7 +319,7 @@ func (h *handler) computeAgentClientsForIdentityWithPolicy(ctx context.Context, 
 	if !valid {
 		return nil, nil, "", errors.New("invalid agent resource scope")
 	}
-	baseClients, routingPolicy, baseRevision, err := h.authorizedAgentClientsWithPolicy(ctx, identity.Groups, identity.NodeID)
+	baseClients, routingPolicy, baseRevision, err := h.authorizedAgentClientsWithPolicy(ctx, identity.Groups, reviewNodeKey(identity.NodeID, identity.ID))
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -666,6 +666,13 @@ func (h *handler) reportAgentStatus(c *gin.Context) {
 var _ = agentserver.Identity{}
 
 const reviewEntry = "us-xconnect-01.svc.plus"
+
+func reviewNodeKey(nodeID, agentID string) string {
+	if id := strings.TrimSpace(nodeID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(agentID)
+}
 
 func reviewNodeAllowed(id, class string) bool {
 	return id == reviewEntry && agentproto.PublicResourceClass(class)

@@ -232,9 +232,24 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		arrearsSince = nil
 		suspendState = "active"
 		throttleState = "normal"
+		includedQuota = 0
+		remainingQuota = 0
+		usedBytes = 0
+		usagePercent = 0
+		highSpeedQuota = 0
+		remainingHighSpeedQuota = 0
+		highSpeedUsedBytes = 0
+		highSpeedUsagePercent = 0
+		quotaExhausted = false
+		highSpeedQuotaExhausted = false
+		billingProfile = &store.AccountBillingProfile{
+			AccountUUID:        user.ID,
+			PackageName:        "review",
+			PricingRuleVersion: "plan:" + store.BillingPlanReview,
+		}
 		if planContract.CurrentPlan != nil {
 			planContract.CurrentPlan.Unlimited = true
-			planContract.CurrentPlan.Source = "review"
+			planContract.CurrentPlan.Source = "review_plan"
 		}
 	}
 	networkAccessState, networkAccessReason := "", ""

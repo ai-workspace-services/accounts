@@ -226,3 +226,72 @@ func TestReviewPinStrict(t *testing.T) {
 		t.Fatal("unverified identity accepted")
 	}
 }
+
+func TestReviewDedicatedPlanContractAndLegacyNodeID(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	u := &store.User{
+		ID:            "review-plan-user",
+		Name:          "review",
+		Email:         store.ReviewEmail,
+		Active:        true,
+		EmailVerified: true,
+		ProxyUUID:     "11111111-1111-4111-8111-111111111111",
+		Groups:        []string{store.ReviewGroup, store.OneTimeTrialQuotaGroup},
+	}
+	setReviewPin(t, u.ID)
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	h := handler{store: st, agentUsersCacheTTL: time.Hour}
+
+	trialProfile := &store.AccountBillingProfile{
+		AccountUUID:        u.ID,
+		PackageName:        "trial",
+		PricingRuleVersion: "plan:" + store.BillingPlanTrialOnce5GB,
+		IncludedQuotaBytes: store.DefaultOneTimeTrialQuotaBytes,
+	}
+	for _, profile := range []*store.AccountBillingProfile{nil, trialProfile} {
+		contract, err := h.accountPlanContract(ctx, profile, u)
+		if err != nil {
+			t.Fatalf("accountPlanContract err=%v", err)
+		}
+		if contract.AssignmentStatus != "assigned" || contract.CurrentPlan == nil {
+			t.Fatalf("expected assigned review plan, got %+v", contract)
+		}
+		if contract.CurrentPlan.PlanID != store.BillingPlanReview || contract.CurrentPlan.PackageName != "review" || !contract.CurrentPlan.Unlimited || contract.CurrentPlan.Source != "review_plan" {
+			t.Fatalf("unexpected review plan contract: %+v", contract.CurrentPlan)
+		}
+	}
+
+	// Normal trial user must retain the 5GB trial plan untouched.
+	normal := &store.User{ID: "normal-user", Email: "normal@example.com", Active: true, EmailVerified: true}
+	normalContract, err := h.accountPlanContract(ctx, trialProfile, normal)
+	if err != nil || normalContract.CurrentPlan == nil || normalContract.CurrentPlan.PlanID != store.BillingPlanTrialOnce5GB || normalContract.CurrentPlan.Unlimited {
+		t.Fatalf("unexpected normal user contract: %+v err=%v", normalContract, err)
+	}
+
+	// Legacy shared-credential agent sets ID="us-xconnect-01.svc.plus" with empty NodeID.
+	legacyUS := agentserver.Identity{ID: reviewEntry, NodeID: "", Groups: []string{"resource:plus"}}
+	clients, _, err := h.authorizedAgentClientsForIdentity(ctx, legacyUS, "")
+	if err != nil || len(clients) != 1 {
+		t.Fatalf("expected 1 client for legacy US agent identity, got %d err=%v", len(clients), err)
+	}
+	now := time.Now().UTC()
+	reader := stubAgentStatusReader{statuses: []agentserver.StatusSnapshot{
+		{
+			Agent:     legacyUS,
+			UpdatedAt: now,
+			Report:    agentproto.StatusReport{Role: "agent-proxy", Healthy: true, Xray: agentproto.XrayStatus{Running: true, Region: "us", EntryPoint: reviewEntry}},
+		},
+		{
+			Agent:     agentserver.Identity{ID: "jp-xconnect-01.svc.plus", NodeID: "", Groups: []string{"resource:plus"}},
+			UpdatedAt: now,
+			Report:    agentproto.StatusReport{Role: "agent-proxy", Healthy: true, Xray: agentproto.XrayStatus{Running: true, Region: "jp", EntryPoint: "jp-xconnect-01.svc.plus"}},
+		},
+	}}
+	pools := regionalPoolsForUser(reader, networkAccess{Mode: "personal", Allowed: true}, u, "trial", now)
+	if len(pools) != 1 || pools[0].Entry != reviewEntry {
+		t.Fatalf("expected single pinned US pool, got %+v", pools)
+	}
+}

@@ -111,7 +111,7 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 		}
 		region := strings.ToLower(strings.TrimSpace(report.Xray.Region))
 		entry := regionalEntryHost(report.Xray.EntryPoint)
-		if store.HasReviewAccess(user) && (!reviewNodeAllowed(snapshot.Agent.NodeID, resourceClass) || !strings.EqualFold(entry, reviewEntry)) {
+		if store.HasReviewAccess(user) && (!reviewNodeAllowed(reviewNodeKey(snapshot.Agent.NodeID, snapshot.Agent.ID), resourceClass) || !strings.EqualFold(entry, reviewEntry)) {
 			continue
 		}
 		if region == "" || entry == "" {
