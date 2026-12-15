@@ -100,6 +100,11 @@ func (h *handler) resolveUserNodes(c *gin.Context) (*userNodesContext, bool) {
 		return nil, false
 	}
 
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return nil, false
+	}
+
 	proxyUUID := strings.TrimSpace(user.ProxyUUID)
 	if proxyUUID == "" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
@@ -235,11 +240,6 @@ func (h *handler) resolveUserNodes(c *gin.Context) (*userNodesContext, bool) {
 		})
 	}
 
-	if access.Mode == "dedicated" && len(nodes) == 0 {
-		respondError(c, 503, "team_nodes_unavailable", "dedicated team nodes are unavailable")
-		return nil, false
-	}
-
 	return &userNodesContext{
 		user:                    user,
 		access:                  access,
@@ -290,8 +290,7 @@ func (h *handler) getSubscription(c *gin.Context) {
 
 	isTrial := store.IsOneTimeTrialMember(resolved.user) || strings.EqualFold(strings.TrimSpace(resolved.packageName), "trial")
 	allowCustom := !isTrial && (resolved.resourceClass == agentResourceCustom ||
-		resolved.resourceClass == agentResourceTeam ||
-		(resolved.access.Mode != "dedicated" && isCustomDedicatedUser(resolved.user, resolved.packageName)))
+		isCustomDedicatedUser(resolved.user, resolved.packageName))
 	allowPro := resolved.resourceClass == agentResourcePro && !resolved.highSpeedQuotaExhausted
 	body, contentType, err := subscription.Render(format, subscription.RenderInput{
 		UserID:      resolved.user.ID,

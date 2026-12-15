@@ -1669,7 +1669,11 @@ func (h *handler) login(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "authentication_failed", "failed to authenticate user")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -1942,7 +1946,11 @@ func (h *handler) refreshToken(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2011,7 +2019,11 @@ func (h *handler) exchangeToken(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2072,7 +2084,11 @@ func (h *handler) session(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load session user"})
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2145,7 +2161,7 @@ func (h *handler) requireAuthenticatedUser(c *gin.Context) (*store.User, bool) {
 		respondError(c, http.StatusInternalServerError, "session_user_lookup_failed", "failed to load session user")
 		return nil, false
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return nil, false
 	}
 
@@ -3782,10 +3798,6 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 		return
 	}
 
-	if !store.IsRootRole(actor.Role) && !sameNetworkTeamRoles(user.Groups, req.Groups) {
-		respondError(c, 403, "root_required", "only root can change team administrator groups")
-		return
-	}
 	hasWhitelistBefore := store.IsWhitelistFreeMember(user)
 	hasTrialBefore := store.IsOneTimeTrialMember(user)
 	currentPlanGroup := store.MonthlyQuotaGroup(user)

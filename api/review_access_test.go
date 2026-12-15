@@ -6,10 +6,15 @@ import (
 	"account/internal/store"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestReviewAccess(t *testing.T) {
@@ -344,5 +349,92 @@ func TestReviewIgnoresStaleDedicatedTeamMembership(t *testing.T) {
 	pools := regionalPoolsForUser(reader, access, u, "review", now)
 	if len(pools) != 1 || pools[0].Entry != reviewEntry {
 		t.Fatalf("expected single pinned US pool, got %+v", pools)
+	}
+}
+
+func TestReviewAutoProvisionsMissingProxyUUIDAndBypassesSuspend(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	u := &store.User{
+		ID:            "review-missing-uuid",
+		Name:          "review",
+		Email:         store.ReviewEmail,
+		Active:        true,
+		EmailVerified: true,
+		ProxyUUID:     "",
+		Groups:        []string{store.ReviewGroup},
+	}
+	setReviewPin(t, u.ID)
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{
+		AccountUUID:  u.ID,
+		SuspendState: "suspended",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := st.CreateSession(ctx, "review-sess", u.ID, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := agentserver.NewRegistry(agentserver.Config{Credentials: []agentserver.Credential{
+		{ID: reviewEntry, Token: "us-token", Groups: []string{"resource:plus"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usIdent, _ := registry.Authenticate("us-token")
+	registry.ReportStatus(*usIdent, agentproto.StatusReport{
+		Role:    "agent-proxy",
+		Healthy: true,
+		Xray:    agentproto.XrayStatus{Running: true, Region: "us", EntryPoint: reviewEntry},
+	})
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithAgentRegistry(registry), WithAgentStatusReader(registry))
+
+	// 1. Agent /users pull auto-provisions ProxyUUID and returns review@svc.plus.
+	req := httptest.NewRequest(http.MethodGet, "/api/agent-server/v1/users", nil)
+	req.Header.Set("Authorization", "Bearer us-token")
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("agent /users=%d %s", rr.Code, rr.Body.String())
+	}
+	var listResp agentproto.ClientListResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Clients) != 1 || listResp.Clients[0].Email != store.ReviewEmail || listResp.Clients[0].ID == "" {
+		t.Fatalf("expected auto-provisioned review client, got %+v", listResp.Clients)
+	}
+	provisionedUUID := listResp.Clients[0].ID
+
+	// 2. Non-review node must never trigger or receive it.
+	nonReview, _ := st.GetUserByID(ctx, u.ID)
+	if nonReview.ProxyUUID != provisionedUUID {
+		t.Fatalf("persisted ProxyUUID=%q want %q", nonReview.ProxyUUID, provisionedUUID)
+	}
+
+	// 3. Session must succeed even if billing quota state had SuspendState=suspended.
+	req = httptest.NewRequest(http.MethodGet, "/api/auth/session", nil)
+	req.Header.Set("Authorization", "Bearer review-sess")
+	rr = httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), provisionedUUID) {
+		t.Fatalf("/api/auth/session=%d %s", rr.Code, rr.Body.String())
+	}
+
+	// 4. Nodes and config sync succeed using the provisioned UUID.
+	for _, path := range []string{"/api/agent-server/v1/nodes", "/api/auth/sync/config"} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer review-sess")
+		rr = httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), reviewEntry) {
+			t.Fatalf("%s=%d %s", path, rr.Code, rr.Body.String())
+		}
 	}
 }

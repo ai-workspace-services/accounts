@@ -102,29 +102,7 @@ func (h *handler) emailAudienceMatches(ctx context.Context, u *store.User, audie
 	if audience == "all" {
 		return true, nil
 	}
-	team := false
-	if st, ok := h.store.(store.NetworkTeamStore); ok {
-		member, err := st.GetNetworkMembership(ctx, u.ID)
-		if err != nil {
-			return false, err
-		}
-		if member.TeamID != "" {
-			teams, err := st.ListNetworkTeams(ctx)
-			if err != nil {
-				return false, err
-			}
-			for _, t := range teams {
-				if t.ID == member.TeamID && t.Active && !now.Before(t.ValidFrom) && now.Before(t.ValidUntil) {
-					team = true
-					break
-				}
-			}
-		}
-	}
 	if audience == "team" {
-		return team, nil
-	}
-	if team {
 		return false, nil
 	}
 	subscribed := subscriptionValidityActive(u, now)

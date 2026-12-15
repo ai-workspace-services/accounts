@@ -245,7 +245,7 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	if !strings.EqualFold(user.Email, email) && !h.oauthEmailAllowed(c, user.Email) {
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 	sessionToken, expires, err := h.createSession(user.ID)

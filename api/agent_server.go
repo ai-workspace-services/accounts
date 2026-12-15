@@ -45,9 +45,6 @@ func (h *handler) listAgentUsers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if pendingTeamResponse(c) {
-		return
-	}
 	scope, valid := agentResourceScope(identity.Groups)
 	if !valid {
 		c.JSON(http.StatusForbidden, gin.H{"error": "agent_scope_invalid"})
@@ -63,23 +60,17 @@ func (h *handler) listAgentUsers(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "list_users_failed"})
 		return
 	}
-	approvalStatus := ""
-	if e, ok := teamEnrollment(c); ok {
-		approvalStatus = e.Status
-		revision = enrollmentRevision(e) + "-" + revision
-	}
 	c.Header("ETag", `"`+revision+`"`)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, agentproto.ClientListResponse{
-		AgentID:          identity.ID,
-		NodeID:           identity.NodeID,
-		EnrollmentStatus: approvalStatus,
-		Scope:            &scope,
-		RoutingPolicy:    policy,
-		Clients:          clients,
-		Total:            len(clients),
-		Revision:         revision,
-		GeneratedAt:      time.Now().UTC(),
+		AgentID:       identity.ID,
+		NodeID:        identity.NodeID,
+		Scope:         &scope,
+		RoutingPolicy: policy,
+		Clients:       clients,
+		Total:         len(clients),
+		Revision:      revision,
+		GeneratedAt:   time.Now().UTC(),
 	})
 }
 
@@ -114,10 +105,6 @@ func (h *handler) authorizedAgentClients(ctx context.Context, groups []string) (
 func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups []string, nodeID string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
 	if _, valid := agentNetworkScope(groups); !valid {
 		return nil, nil, "", errors.New("invalid agent network scope")
-	}
-	teamStore, ok := h.store.(store.NetworkTeamStore)
-	if !ok {
-		return nil, nil, "", errors.New("network team store unavailable")
 	}
 	clients := make([]xrayconfig.Client, 0, 16)
 	scope, valid := agentResourceScope(groups)
@@ -155,27 +142,12 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		blockedEmails[strings.ToLower(strings.TrimSpace(email))] = true
 	}
 
-	teams, err := teamStore.ListNetworkTeams(ctx)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	members, err := teamStore.ListNetworkMemberships(ctx)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	memberByUser := make(map[string]store.NetworkMembership, len(members))
-	for _, member := range members {
-		memberByUser[member.UserID] = member
-	}
-	now := time.Now().UTC()
-	for _, u := range users {
+	for i := range users {
+		u := users[i]
 		if store.IsReviewTarget(&u) && (!store.HasReviewAccess(&u) || !reviewNodeAllowed(nodeID, scope.ResourceClass)) {
 			continue
 		}
-		access := accessFromNetworkMembership(memberByUser[u.ID], teams, now)
-		if store.HasReviewAccess(&u) {
-			access = networkAccess{AccountID: u.ID, Mode: "personal", Allowed: true}
-		}
+		access := networkAccess{AccountID: u.ID, Mode: "personal", Allowed: true}
 		if !networkScopeAllows(access, groups) {
 			continue
 		}
@@ -183,7 +155,7 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		if err != nil {
 			return nil, nil, "", err
 		}
-		publicEmailOverride := agentproto.PublicResourceClass(scope.ResourceClass) && access.Mode != "dedicated" && publicUnionEmailMatches(groups, &u)
+		publicEmailOverride := agentproto.PublicResourceClass(scope.ResourceClass) && publicUnionEmailMatches(groups, &u)
 		if !agentResourceScopeAllowsUser(scope, access, &u, packageName) && !publicEmailOverride {
 			continue
 		}
@@ -207,6 +179,9 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		// until they complete verification if required.
 		if !store.AccountAccessVerified(&u) {
 			continue
+		}
+		if err := h.ensureReviewProxyUUID(ctx, &u); err != nil {
+			return nil, nil, "", err
 		}
 
 		id := strings.TrimSpace(u.ProxyUUID)
@@ -366,10 +341,6 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 	if !store.ValidAgentFreeGrantNodeID(nodeID) {
 		return nil, nil
 	}
-	teamStore, ok := h.store.(store.NetworkTeamStore)
-	if !ok {
-		return nil, errors.New("network team store unavailable")
-	}
 	users, err := h.store.ListUsers(ctx)
 	if err != nil {
 		return nil, err
@@ -385,18 +356,6 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 	blockedEmails := make(map[string]bool, len(emails))
 	for _, email := range emails {
 		blockedEmails[strings.ToLower(strings.TrimSpace(email))] = true
-	}
-	teams, err := teamStore.ListNetworkTeams(ctx)
-	if err != nil {
-		return nil, err
-	}
-	members, err := teamStore.ListNetworkMemberships(ctx)
-	if err != nil {
-		return nil, err
-	}
-	memberByUser := make(map[string]store.NetworkMembership, len(members))
-	for _, member := range members {
-		memberByUser[member.UserID] = member
 	}
 	now := time.Now().UTC()
 	out := make([]xrayconfig.Client, 0)
@@ -414,8 +373,8 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 		if blocked[strings.TrimSpace(u.ID)] || blockedEmails[strings.ToLower(strings.TrimSpace(u.Email))] {
 			continue
 		}
-		access := accessFromNetworkMembership(memberByUser[u.ID], teams, now)
-		if !networkScopeAllows(access, identity.Groups) || access.Mode == "dedicated" {
+		access := networkAccess{AccountID: u.ID, Mode: "personal", Allowed: true}
+		if !networkScopeAllows(access, identity.Groups) {
 			continue
 		}
 		packageName, err := h.billingPackageName(ctx, &u)
@@ -495,25 +454,6 @@ func (h *handler) watchAgentUsers(c *gin.Context) {
 
 	identity, ok := h.resolveScopedAgent(c, *credIdentity, "")
 	if !ok {
-		return
-	}
-
-	if e, managed := teamEnrollment(c); managed {
-		revision := enrollmentRevision(e)
-		if e.Status == "approved" {
-			_, usersRevision, err := h.authorizedAgentClients(c.Request.Context(), identity.Groups)
-			if err != nil {
-				respondError(c, 503, "agent_users_unavailable", "team users unavailable")
-				return
-			}
-			revision += "-" + usersRevision
-		}
-		// Explicit bounded polling rechecks assignment authority on every
-		// connection; no captured identity survives a revoke/reassignment.
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-store")
-		c.Header("X-Agent-Event-Mode", "poll")
-		c.String(200, "event: users-changed\ndata: %s\n\n", revision)
 		return
 	}
 
