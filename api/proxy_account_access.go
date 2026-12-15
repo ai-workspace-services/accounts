@@ -4,7 +4,6 @@ import (
 	"account/internal/store"
 	"context"
 	"maps"
-
 	"strings"
 	"time"
 )
@@ -32,14 +31,14 @@ func reviewQuotaPause(u *store.User, q *store.AccountQuotaState) bool {
 
 func (h *handler) proxyBlockedIDs(ctx context.Context) (map[string]bool, error) {
 	ids, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
-	id := store.ReviewAccountID()
-	if err != nil || id == "" || !ids[id] {
+	if err != nil || len(ids) == 0 {
 		return ids, err
 	}
-	u, err := h.store.GetUserByID(ctx, id)
-	if err != nil || !store.HasReviewAccess(u) {
+	u, err := h.store.GetUserByEmail(ctx, store.ReviewEmail)
+	if err != nil || !store.HasReviewAccess(u) || !ids[u.ID] {
 		return ids, nil
 	}
+	id := u.ID
 	q, err := h.store.GetAccountQuotaState(ctx, id)
 	if err == nil && reviewQuotaPause(u, q) {
 		ids = maps.Clone(ids)

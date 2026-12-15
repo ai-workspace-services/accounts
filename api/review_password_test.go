@@ -17,7 +17,7 @@ func TestManualReviewRotation(t *testing.T) {
 	st := store.NewMemoryStore()
 	r := gin.New()
 	RegisterRoutes(r, WithStore(st), WithEmailVerification(false))
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", "review")
+	setReviewPin(t, "review")
 	for _, id := range []string{"admin", "review", "other"} {
 		u := &store.User{ID: id, Name: id, Email: id + "@svc.plus", Active: true, EmailVerified: true, Role: store.RoleUser}
 		if id == "admin" {
@@ -68,10 +68,10 @@ func TestManualReviewRotation(t *testing.T) {
 		t.Fatal("admin revoke failed")
 	}
 	rotate("other", "review", 403)
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", "other")
+	setReviewPin(t, "other")
 	rotate("admin", "other", 403)
 	rotate("admin", "review", 403)
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", "review")
+	setReviewPin(t, "review")
 	rotate("admin", "other", 403)
 	first := rotate("admin", "review", 200)
 	if _, _, err := st.GetSession(ctx, "review"); err == nil {

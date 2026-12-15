@@ -239,7 +239,7 @@ RETURNING id::text`, recoveryCodeID, userID, now.UTC()).Scan(&consumedID)
 	query := `UPDATE public.users SET password = $2
 WHERE uuid = $1 AND active = TRUE AND archived_at IS NULL`
 	if review {
-		if userID == "" || userID != ReviewAccountID() {
+		if !matchesReviewPin(userID) {
 			return ErrMFARecoveryCodeInvalid
 		}
 		query += " AND lower(trim(email)) = 'review@svc.plus' AND email_verified_at IS NOT NULL AND role IN ('user','readonly')"

@@ -1,17 +1,20 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"slices"
 	"strings"
 )
 
+const ReviewEmail = "review@svc.plus"
 const ReviewGroup = "Review"
 
 // Reserve both sides of the binding. A missing pin, email change or removed
 // group must never restore access via free tiers or node email allowances.
 func IsReviewTarget(u *User) bool {
-	return u != nil && (strings.EqualFold(strings.TrimSpace(u.Email), "review@svc.plus") || (u.ID != "" && u.ID == ReviewAccountID()))
+	return u != nil && (strings.EqualFold(strings.TrimSpace(u.Email), ReviewEmail) || (matchesReviewPin(u.ID)))
 }
 
 func ReviewAccessDisabled(u *User) bool {
@@ -25,8 +28,15 @@ func HasReviewAccess(u *User) bool {
 // Password rotation remains available after the network grant is revoked.
 func IsReviewIdentity(u *User) bool {
 	return u != nil && u.Active && u.ArchivedAt == nil && u.EmailVerified &&
-		strings.EqualFold(strings.TrimSpace(u.Email), "review@svc.plus") &&
-		u.ID != "" && u.ID == ReviewAccountID()
+		strings.EqualFold(strings.TrimSpace(u.Email), ReviewEmail) &&
+		matchesReviewPin(u.ID)
 }
 
-func ReviewAccountID() string { return strings.TrimSpace(os.Getenv("XCONNECT_REVIEW_ACCOUNT_UUID")) }
+func matchesReviewPin(id string) bool {
+	pin := os.Getenv("XCONNECT_REVIEW_ACCOUNT_UUID_SHA256")
+	if id == "" || len(pin) != sha256.Size*2 {
+		return false
+	}
+	digest := sha256.Sum256([]byte(id))
+	return pin == hex.EncodeToString(digest[:])
+}

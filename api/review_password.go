@@ -20,8 +20,8 @@ func (h *handler) rotateReviewPassword(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	u, err := h.store.GetUserByID(ctx, c.Param("userId"))
-	if err != nil || !store.IsReviewIdentity(u) || h.isRootAccount(u) || u.ID == actor.ID || (u.Role != store.RoleUser && u.Role != store.RoleReadOnly) {
+	u, err := h.store.GetUserByEmail(ctx, store.ReviewEmail)
+	if err != nil || !store.IsReviewIdentity(u) || u.ID != c.Param("userId") || h.isRootAccount(u) || u.ID == actor.ID || (u.Role != store.RoleUser && u.Role != store.RoleReadOnly) {
 		respondError(c, 403, "invalid_review_target", "protected review account required")
 		return
 	}

@@ -5,13 +5,16 @@ import (
 	"account/internal/agentserver"
 	"account/internal/store"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestReviewAccess(t *testing.T) {
 	u := &store.User{ID: "review-id", Email: "review@svc.plus", Active: true, EmailVerified: true, Groups: []string{store.WhitelistFreeQuotaGroup, "review", "segment:xconnect:review"}}
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	setReviewPin(t, u.ID)
 	if store.HasReviewAccess(u) {
 		t.Fatal("missing group")
 	}
@@ -34,7 +37,7 @@ func TestReviewNodeSelectionAndAuthorization(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
 	u := &store.User{ID: "review", Name: "review", Active: true, EmailVerified: true, Email: "review@svc.plus", ProxyUUID: "11111111-1111-4111-8111-111111111111", Groups: []string{store.ReviewGroup, store.OneTimeTrialQuotaGroup}}
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	setReviewPin(t, u.ID)
 	if err := st.CreateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +66,7 @@ func TestReviewDisabledOverridesNodeEmailAndFreeAccess(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
 	u := &store.User{ID: "review", Name: "review", Active: true, EmailVerified: true, Email: "review@svc.plus", ProxyUUID: "11111111-1111-4111-8111-111111111111", Groups: []string{"Beta", "Review", "segment:whitelist:free", "User"}}
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	setReviewPin(t, u.ID)
 	if err := st.CreateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +80,9 @@ func TestReviewDisabledOverridesNodeEmailAndFreeAccess(t *testing.T) {
 		}
 	}
 	check(1)
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", "")
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID_SHA256", "")
 	check(0)
-	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	setReviewPin(t, u.ID)
 	u.Groups = []string{"Beta", "segment:whitelist:free", "User"}
 	if err := st.UpdateUser(ctx, u); err != nil {
 		t.Fatal(err)
@@ -92,5 +95,30 @@ func TestReviewDisabledOverridesNodeEmailAndFreeAccess(t *testing.T) {
 	check(0)
 	if blocked, err := h.proxyAccountBlocked(ctx, u); err != nil || !blocked {
 		t.Fatal("sync allowed")
+	}
+}
+
+func setReviewPin(t *testing.T, id string) {
+	t.Helper()
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID_SHA256", fmt.Sprintf("%x", sha256.Sum256([]byte(id))))
+}
+
+func TestReviewPinStrict(t *testing.T) {
+	u := &store.User{ID: "synthetic-id", Email: store.ReviewEmail, Active: true, EmailVerified: true, Groups: []string{"Review"}}
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID", u.ID)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(u.ID)))
+	for _, pin := range []string{"", u.ID, strings.ToUpper(digest), digest + "\n", strings.Repeat("z", 64), fmt.Sprintf("%x", sha256.Sum256([]byte(u.ID+"\n")))} {
+		t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID_SHA256", pin)
+		if store.IsReviewIdentity(u) || store.HasReviewAccess(u) || !store.ReviewAccessDisabled(u) {
+			t.Fatal("invalid pin accepted")
+		}
+	}
+	t.Setenv("XCONNECT_REVIEW_ACCOUNT_UUID_SHA256", digest)
+	if !store.HasReviewAccess(u) {
+		t.Fatal("valid pin refused")
+	}
+	u.EmailVerified = false
+	if store.IsReviewIdentity(u) || store.HasReviewAccess(u) {
+		t.Fatal("unverified identity accepted")
 	}
 }
