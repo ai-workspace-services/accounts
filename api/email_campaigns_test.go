@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
@@ -970,5 +971,156 @@ func TestOnboardingAndManagementValidationErrors(t *testing.T) {
 	}
 	if savedSettings.SlackInviteURL != valid.SlackInviteURL || savedSettings.SlackInviteExpiresAt == nil {
 		t.Fatalf("unexpected saved settings: %+v", savedSettings)
+	}
+}
+
+func TestEmailOnboardingBatchPreviewDetails(t *testing.T) {
+	e := campaignTestEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Configure onboarding steps: enable "hello" with {{name}} and {{slack_url}}, disable "first_steps".
+	steps, err := service.ListOnboardingSteps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range steps {
+		switch s.ID {
+		case "hello":
+			s.Enabled = true
+			s.DelayHours = 0
+			s.MaxAgeHours = 24
+			s.Subject = "欢迎 {{name}}"
+			s.Body = "你好 {{name}}，\n加入 Slack：{{slack_url}}\n祝好"
+			s.ActionLabel = "开始使用 {{name}}"
+			s.ActionURL = "https://example.com/start"
+			s.SubjectEn = "Welcome {{name}}"
+			s.BodyEn = "Hi {{name}},\nJoin Slack: {{slack_url}}\nCheers"
+			s.ActionLabelEn = "Get Started {{name}}"
+		case "first_steps":
+			s.Enabled = false
+		default:
+			s.Enabled = false
+		}
+		if err := service.SaveOnboardingStep(ctx, s, e.root.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Create 105 eligible users within the 0-24h window to verify the 100-recipient cap.
+	created2hAgo := now.Add(-2 * time.Hour)
+	for i := 0; i < 105; i++ {
+		u := &store.User{
+			ID:            uuid.NewString(),
+			Name:          fmt.Sprintf("Batch User %03d", i),
+			Email:         fmt.Sprintf("batch-%03d@example.com", i),
+			Role:          store.RoleUser,
+			Level:         store.LevelUser,
+			Active:        true,
+			EmailVerified: true,
+			CreatedAt:     created2hAgo,
+		}
+		if err := e.st.CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Valid, unexpired SlackInviteURL -> {{name}} and {{slack_url}} substituted.
+	exp := now.Add(48 * time.Hour).Truncate(time.Second)
+	settings, err := service.GetEmailManagementSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.SlackInviteURL = "https://workspace.slack.com/join/shared_invite/zt-preview"
+	settings.SlackInviteExpiresAt = &exp
+	rec := e.request(t, "PUT", "email-management", store.RoleRoot, settings)
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 saving email-management, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &settings); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = e.request(t, "POST", "email-onboarding-batch/preview", store.RoleRoot, map[string]any{
+		"stepIds": []string{"hello", "first_steps"},
+	})
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 on preview, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		TotalEligible int                             `json:"totalEligible"`
+		Steps         []emailOnboardingBatchStepStats `json:"steps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Steps) != 2 {
+		t.Fatalf("expected 2 steps, got %d", len(resp.Steps))
+	}
+
+	helloStep := resp.Steps[0]
+	if helloStep.Eligible < 105 {
+		t.Fatalf("expected >= 105 eligible, got %d", helloStep.Eligible)
+	}
+	if len(helloStep.Recipients) != 100 {
+		t.Fatalf("expected recipients capped at 100, got %d", len(helloStep.Recipients))
+	}
+	first := helloStep.Recipients[0]
+	if first.UserID == "" || first.Name == "" || first.Email == "" || first.CreatedAt.IsZero() {
+		t.Fatalf("recipient missing required fields: %+v", first)
+	}
+	if helloStep.RenderedPreview == nil {
+		t.Fatal("expected renderedPreview for enabled step")
+	}
+	if !strings.Contains(helloStep.RenderedPreview.Subject, first.Name) {
+		t.Fatalf("expected subject to contain %q, got %q", first.Name, helloStep.RenderedPreview.Subject)
+	}
+	if !strings.Contains(helloStep.RenderedPreview.Body, settings.SlackInviteURL) {
+		t.Fatalf("expected body to contain slack URL %q, got %q", settings.SlackInviteURL, helloStep.RenderedPreview.Body)
+	}
+	if !strings.Contains(helloStep.RenderedPreview.ActionLabel, first.Name) {
+		t.Fatalf("expected actionLabel to contain %q, got %q", first.Name, helloStep.RenderedPreview.ActionLabel)
+	}
+	if helloStep.RenderedPreview.ActionURL != "https://example.com/start" {
+		t.Fatalf("unexpected actionUrl: %q", helloStep.RenderedPreview.ActionURL)
+	}
+
+	// Disabled step must not have renderedPreview.
+	if resp.Steps[1].RenderedPreview != nil {
+		t.Fatalf("expected nil renderedPreview for disabled step, got %+v", resp.Steps[1].RenderedPreview)
+	}
+
+	// 2. Expired SlackInviteURL -> {{slack_url}} line removed.
+	expired := now.Add(-2 * time.Hour).Truncate(time.Second)
+	settings.SlackInviteExpiresAt = &expired
+	rec = e.request(t, "PUT", "email-management", store.RoleRoot, settings)
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 saving expired slack settings, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	rec = e.request(t, "POST", "email-onboarding-batch/preview", store.RoleRoot, map[string]any{
+		"stepIds": []string{"hello"},
+	})
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 on preview with expired slack, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Steps[0].RenderedPreview == nil {
+		t.Fatal("expected renderedPreview for enabled step")
+	}
+	if strings.Contains(resp.Steps[0].RenderedPreview.Body, "{{slack_url}}") || strings.Contains(resp.Steps[0].RenderedPreview.Body, "Slack") {
+		t.Fatalf("expected {{slack_url}} line removed when expired, got %q", resp.Steps[0].RenderedPreview.Body)
+	}
+
+	// Verify preview remained strictly read-only.
+	var deliveryCount int64
+	if err := e.db.Model(&model.EmailDelivery{}).Count(&deliveryCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if deliveryCount != 0 || len(e.sent) != 0 {
+		t.Fatalf("expected preview to be read-only, got %d deliveries and %d sent", deliveryCount, len(e.sent))
 	}
 }
