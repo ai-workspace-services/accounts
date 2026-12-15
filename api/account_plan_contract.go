@@ -35,6 +35,21 @@ type accountPlanContract struct {
 func (h *handler) accountPlanContract(ctx context.Context, profile *store.AccountBillingProfile, users ...*store.User) (accountPlanContract, error) {
 	result := accountPlanContract{AssignmentStatus: "unassigned"}
 
+	if len(users) > 0 && users[0] != nil && store.HasReviewAccess(users[0]) {
+		result.AssignmentStatus = "assigned"
+		result.CurrentPlan = &accountPlanContractPayload{
+			PlanID:          store.BillingPlanReview,
+			DisplayName:     "App Review 专属套餐",
+			PackageName:     "review",
+			MaxTrafficBytes: 0,
+			QuotaCycle:      "unlimited",
+			Unlimited:       true,
+			Assigned:        true,
+			Source:          "review_plan",
+		}
+		return result, nil
+	}
+
 	if profile == nil {
 		return result, nil
 	}
