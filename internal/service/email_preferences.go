@@ -60,8 +60,11 @@ func ValidateEmailManagementSettings(s EmailManagementSettings) (EmailManagement
 	s.PostalAddress = strings.TrimSpace(s.PostalAddress)
 	s.ContactEmail = strings.TrimSpace(s.ContactEmail)
 	s.ConsoleURL = strings.TrimRight(strings.TrimSpace(s.ConsoleURL), "/")
-	if s.CompanyName == "" || len(s.CompanyName) > 200 || s.PostalAddress == "" || len(s.PostalAddress) > 1000 {
-		return s, errors.New("company name and postal address are required")
+	if s.CompanyName == "" || len(s.CompanyName) > 200 {
+		return s, errors.New("company name is required")
+	}
+	if len(s.PostalAddress) > 1000 {
+		return s, errors.New("postal address must be at most 1000 characters")
 	}
 	address, err := mail.ParseAddress(s.ContactEmail)
 	if err != nil || address.Address != s.ContactEmail || strings.ContainsAny(s.ContactEmail, "\r\n") {
@@ -90,6 +93,17 @@ func ValidateEmailManagementSettings(s EmailManagementSettings) (EmailManagement
 		s.SlackInviteExpiresAt = &t
 	}
 	return s, nil
+}
+
+// FormatEmailIdentity formats the footer sender identity, omitting empty optional fields.
+func FormatEmailIdentity(s EmailManagementSettings) string {
+	parts := make([]string, 0, 3)
+	for _, v := range []string{s.CompanyName, s.PostalAddress, s.ContactEmail} {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 func SaveEmailManagementSettings(ctx context.Context, s EmailManagementSettings, actor string) (EmailManagementSettings, error) {

@@ -1124,3 +1124,47 @@ func TestEmailOnboardingBatchPreviewDetails(t *testing.T) {
 		t.Fatalf("expected preview to be read-only, got %d deliveries and %d sent", deliveryCount, len(e.sent))
 	}
 }
+
+func TestDefaultOnboardingPresetsAndHandler(t *testing.T) {
+	e := campaignTestEnv(t)
+
+	presets := service.DefaultOnboardingSteps(time.Now().UTC())
+	if len(presets) != 3 {
+		t.Fatalf("expected 3 onboarding presets, got %d", len(presets))
+	}
+	for _, preset := range presets {
+		if err := service.ValidateOnboardingStep(preset); err != nil {
+			t.Fatalf("preset %q failed ValidateOnboardingStep: %v", preset.ID, err)
+		}
+		if strings.TrimSpace(preset.SubjectEn) == "" || strings.TrimSpace(preset.BodyEn) == "" || strings.TrimSpace(preset.ActionLabelEn) == "" {
+			t.Fatalf("preset %q missing English fields: %+v", preset.ID, preset)
+		}
+		if preset.MaxAgeHours <= preset.DelayHours {
+			t.Fatalf("preset %q invalid window %d..%d", preset.ID, preset.DelayHours, preset.MaxAgeHours)
+		}
+	}
+
+	rec := e.request(t, "GET", "email-onboarding", store.RoleRoot, nil)
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 from GET email-onboarding, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Steps   []model.EmailOnboardingStep `json:"steps"`
+		Presets []model.EmailOnboardingStep `json:"presets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Steps) != 3 || len(payload.Presets) != 3 {
+		t.Fatalf("expected 3 steps and 3 presets, got %d steps, %d presets", len(payload.Steps), len(payload.Presets))
+	}
+	if payload.Presets[0].ID != "hello" || payload.Presets[0].MaxAgeHours != 24 || payload.Presets[0].SkipPaidSubscribers {
+		t.Fatalf("unexpected hello preset: %+v", payload.Presets[0])
+	}
+	if payload.Presets[1].ID != "first_steps" || payload.Presets[1].MaxAgeHours != 72 || !payload.Presets[1].SkipPaidSubscribers {
+		t.Fatalf("unexpected first_steps preset: %+v", payload.Presets[1])
+	}
+	if payload.Presets[2].ID != "discover_more" || payload.Presets[2].MaxAgeHours != 168 || !payload.Presets[2].SkipPaidSubscribers || payload.Presets[2].ActionURL != "https://xconnect.svc.plus/panel/subscription" {
+		t.Fatalf("unexpected discover_more preset: %+v", payload.Presets[2])
+	}
+}

@@ -337,7 +337,10 @@ func (h *handler) getEmailOnboarding(c *gin.Context) {
 		emailCampaignError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"steps": rows})
+	c.JSON(200, gin.H{
+		"steps":   rows,
+		"presets": service.DefaultOnboardingSteps(time.Now().UTC()),
+	})
 }
 func (h *handler) putEmailOnboarding(c *gin.Context) {
 	actor, ok := h.requireEmailRoot(c)
@@ -750,7 +753,7 @@ func (h *handler) processEmailDelivery(ctx context.Context, row model.EmailDeliv
 			return finish("retry", "preference_link_unavailable")
 		}
 		link := settings.ConsoleURL + "/email/preferences?key=" + token
-		identity := settings.CompanyName + " · " + settings.PostalAddress + " · " + settings.ContactEmail
+		identity := service.FormatEmailIdentity(settings)
 		msg.PlainBody += "\n\n管理邮件偏好：" + link + "\n" + identity
 		msg.HTMLBody += "<footer><a href=\"" + html.EscapeString(link) + "\">管理邮件偏好</a><p>" + html.EscapeString(identity) + "</p></footer>"
 	}
