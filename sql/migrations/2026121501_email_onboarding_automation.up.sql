@@ -22,7 +22,7 @@ WHERE max_age_hours = 0;
 
 UPDATE public.email_onboarding_steps
 SET skip_paid_subscribers = TRUE,
-    enabled = FALSE
+    enabled = TRUE
 WHERE id = 'discover_more';
 
 COMMIT;

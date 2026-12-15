@@ -14,7 +14,7 @@ Marketing limits are global per recipient across campaign and tutorial deliverie
 
 ## Welcome and guided onboarding
 
-Root configures three steps via `/api/auth/admin/email-onboarding`: `hello` (immediate, default window 0–24h), `first_steps` (default +24h, window 24–72h) and `discover_more` (default +72h, window 72–168h, `enabled: false`, `skipPaidSubscribers: true`). Enabling requires an SMTP sender and valid sender identity. Content and CTA are editable with optional bilingual English fields (`subjectEn`, `bodyEn`, `actionLabelEn`); `{{name}}` (with email local-part fallback when `name` is empty) and `{{slack_url}}` (sourced from `EmailManagementSettings.slackInviteUrl` when non-empty and unexpired; otherwise lines containing `{{slack_url}}` are removed from plain text and HTML) are substituted at send time.
+Root configures three steps via `/api/auth/admin/email-onboarding`: `hello` (immediate, default window 0–24h), `first_steps` (default +24h, window 24–72h) and `discover_more` (default +72h, window 72–168h, `enabled: true`, `skipPaidSubscribers: true`). Enabling requires an SMTP sender and valid sender identity. Content and CTA are editable with optional bilingual English fields (`subjectEn`, `bodyEn`, `actionLabelEn`); `{{name}}` (with email local-part fallback when `name` is empty) and `{{slack_url}}` (sourced from `EmailManagementSettings.slackInviteUrl` when non-empty and unexpired; otherwise lines containing `{{slack_url}}` are removed from plain text and HTML) are substituted at send time.
 
 Bilingual merge format combines primary and English fields at enrollment snapshot time:
 - `subject`: `subject + " | " + subjectEn` (falling back to `subject` if the merged byte length exceeds 200 bytes).

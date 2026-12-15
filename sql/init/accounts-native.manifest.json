@@ -178,7 +178,7 @@
     },
     {
       "path": "sql/migrations/2026121501_email_onboarding_automation.up.sql",
-      "sha256": "61ef4bb39babdae84af4b73c3a5c58d5ea85e143cd40910277a151a174122650"
+      "sha256": "e856086eb60025118779bdc7d8221541a93a9d012302f1ab657e9ac1cc10fc91"
     },
     {
       "path": "sql/schema.sql",
