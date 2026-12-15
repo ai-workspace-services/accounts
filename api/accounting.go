@@ -227,9 +227,15 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		planContract.CurrentPlan.Unlimited = true
 		planContract.CurrentPlan.Source = "temporary_subscription_override"
 	}
-	if store.HasReviewAccess(user) && planContract.CurrentPlan != nil {
-		planContract.CurrentPlan.Unlimited = true
-		planContract.CurrentPlan.Source = "review"
+	if store.HasReviewAccess(user) {
+		arrears = false
+		arrearsSince = nil
+		suspendState = "active"
+		throttleState = "normal"
+		if planContract.CurrentPlan != nil {
+			planContract.CurrentPlan.Unlimited = true
+			planContract.CurrentPlan.Source = "review"
+		}
 	}
 	networkAccessState, networkAccessReason := "", ""
 	if quotaErr == nil || errors.Is(quotaErr, store.ErrUserNotFound) {
@@ -643,6 +649,12 @@ func networkAccessPresentation(user *store.User, profile *store.AccountBillingPr
 	if !user.Active {
 		return "paused", "account_inactive"
 	}
+	if store.ReviewAccessDisabled(user) {
+		return "paused", "review_disabled"
+	}
+	if store.HasReviewAccess(user) {
+		return "active", ""
+	}
 	if quota != nil && quota.SuspendState == "suspended" {
 		return "paused", "billing_suspended"
 	}
@@ -651,12 +663,6 @@ func networkAccessPresentation(user *store.User, profile *store.AccountBillingPr
 	}
 	if profile != nil && strings.EqualFold(strings.TrimSpace(profile.PackageName), "paused") {
 		return "paused", "subscription_required"
-	}
-	if store.ReviewAccessDisabled(user) {
-		return "paused", "review_disabled"
-	}
-	if reviewQuotaPause(user, quota) {
-		return "active", ""
 	}
 	trial := store.IsOneTimeTrialMember(user) && !store.IsWhitelistFreeMember(user)
 	if quota == nil {

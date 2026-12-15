@@ -109,7 +109,7 @@ func (h *handler) resolveUserNodes(c *gin.Context) (*userNodesContext, bool) {
 		return nil, false
 	}
 
-	if user.ProxyUUIDExpiresAt != nil && time.Now().UTC().After(*user.ProxyUUIDExpiresAt) {
+	if !store.HasReviewAccess(user) && user.ProxyUUIDExpiresAt != nil && time.Now().UTC().After(*user.ProxyUUIDExpiresAt) {
 		c.JSON(http.StatusForbidden, gin.H{
 			"error":   "proxy_uuid_expired",
 			"message": "proxy access has expired, please renew",

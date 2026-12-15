@@ -12,6 +12,9 @@ func (h *handler) proxyAccountBlocked(ctx context.Context, user *store.User) (bo
 	if store.ReviewAccessDisabled(user) {
 		return true, nil
 	}
+	if store.HasReviewAccess(user) {
+		return false, nil
+	}
 	// Reconcile calendar grants before inspecting blocked IDs. Otherwise an
 	// exhausted account can never reach the subsequent config/renewal checks.
 	if err := h.ensureFreeQuotaPeriod(ctx, user, time.Now().UTC()); err != nil {
@@ -26,7 +29,7 @@ func (h *handler) proxyAccountBlocked(ctx context.Context, user *store.User) (bo
 }
 
 func reviewQuotaPause(u *store.User, q *store.AccountQuotaState) bool {
-	return store.HasReviewAccess(u) && q != nil && q.AccountUUID == u.ID && q.QuotaExhaustedPause && q.ProxyAccessState == "paused" && !q.OperatorPaused && q.SuspendState != "suspended" && !q.Arrears
+	return store.HasReviewAccess(u) && q != nil && q.AccountUUID == u.ID
 }
 
 func (h *handler) proxyBlockedIDs(ctx context.Context) (map[string]bool, error) {
@@ -38,11 +41,7 @@ func (h *handler) proxyBlockedIDs(ctx context.Context) (map[string]bool, error) 
 	if err != nil || !store.HasReviewAccess(u) || !ids[u.ID] {
 		return ids, nil
 	}
-	id := u.ID
-	q, err := h.store.GetAccountQuotaState(ctx, id)
-	if err == nil && reviewQuotaPause(u, q) {
-		ids = maps.Clone(ids)
-		delete(ids, id)
-	}
+	ids = maps.Clone(ids)
+	delete(ids, u.ID)
 	return ids, nil
 }
