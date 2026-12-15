@@ -337,7 +337,10 @@ func (h *handler) getEmailOnboarding(c *gin.Context) {
 		emailCampaignError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"steps": rows})
+	c.JSON(200, gin.H{
+		"steps":   rows,
+		"presets": service.DefaultOnboardingSteps(time.Now().UTC()),
+	})
 }
 func (h *handler) putEmailOnboarding(c *gin.Context) {
 	actor, ok := h.requireEmailRoot(c)
