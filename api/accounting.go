@@ -227,6 +227,10 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		planContract.CurrentPlan.Unlimited = true
 		planContract.CurrentPlan.Source = "temporary_subscription_override"
 	}
+	if store.HasReviewAccess(user) && planContract.CurrentPlan != nil {
+		planContract.CurrentPlan.Unlimited = true
+		planContract.CurrentPlan.Source = "review"
+	}
 	networkAccessState, networkAccessReason := "", ""
 	if quotaErr == nil || errors.Is(quotaErr, store.ErrUserNotFound) {
 		if profileErr == nil || errors.Is(profileErr, store.ErrUserNotFound) {
@@ -647,6 +651,9 @@ func networkAccessPresentation(user *store.User, profile *store.AccountBillingPr
 	}
 	if profile != nil && strings.EqualFold(strings.TrimSpace(profile.PackageName), "paused") {
 		return "paused", "subscription_required"
+	}
+	if reviewQuotaPause(user, quota) {
+		return "active", ""
 	}
 	trial := store.IsOneTimeTrialMember(user) && !store.IsWhitelistFreeMember(user)
 	if quota == nil {

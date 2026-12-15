@@ -24,6 +24,9 @@ func effectiveAgentResourceClass(access networkAccess, user *store.User, package
 	if access.Mode == "dedicated" {
 		return agentResourceTeam
 	}
+	if store.HasReviewAccess(user) {
+		return agentResourcePro
+	}
 	if isCustomDedicatedUser(user, packageName) {
 		return agentResourceCustom
 	}
@@ -105,6 +108,9 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 		}
 		region := strings.ToLower(strings.TrimSpace(report.Xray.Region))
 		entry := regionalEntryHost(report.Xray.EntryPoint)
+		if store.HasReviewAccess(user) && (!reviewNodeAllowed(snapshot.Agent.NodeID, resourceClass) || !strings.EqualFold(entry, reviewEntry)) {
+			continue
+		}
 		if region == "" || entry == "" {
 			continue
 		}

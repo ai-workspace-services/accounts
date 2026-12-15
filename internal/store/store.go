@@ -141,6 +141,9 @@ func IsMonthlyFreeQuotaLimitMember(user *User) bool {
 }
 
 func IsMonthlyQuotaLimitMember(user *User) bool {
+	if HasReviewAccess(user) {
+		return false
+	}
 	if HasSubscriptionUnlimitedOverride(user, time.Now()) {
 		return false
 	}
@@ -787,6 +790,7 @@ type Store interface {
 	ListMFARecoveryCodes(ctx context.Context, userID string, now time.Time) ([]MFARecoveryCode, error)
 	RecordMFARecoveryCodeFailure(ctx context.Context, userID string, now time.Time, maxAttempts int, lockout time.Duration) (time.Time, error)
 	RevokeMFARecoveryCodes(ctx context.Context, userID string, now time.Time) error
+	RotateReviewPassword(ctx context.Context, userID, passwordHash string, now time.Time) error
 	CompleteMFAPasswordReset(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time) error
 
 	// OAuth exchange codes are short-lived, single-use credentials. They must

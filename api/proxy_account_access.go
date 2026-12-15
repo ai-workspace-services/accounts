@@ -3,6 +3,8 @@ package api
 import (
 	"account/internal/store"
 	"context"
+	"maps"
+
 	"strings"
 	"time"
 )
@@ -17,6 +19,28 @@ func (h *handler) proxyAccountBlocked(ctx context.Context, user *store.User) (bo
 	if err != nil || blacklisted {
 		return blacklisted, err
 	}
-	blocked, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	blocked, err := h.proxyBlockedIDs(ctx)
 	return blocked[strings.TrimSpace(user.ID)], err
+}
+
+func reviewQuotaPause(u *store.User, q *store.AccountQuotaState) bool {
+	return store.HasReviewAccess(u) && q != nil && q.AccountUUID == u.ID && q.QuotaExhaustedPause && q.ProxyAccessState == "paused" && !q.OperatorPaused && q.SuspendState != "suspended" && !q.Arrears
+}
+
+func (h *handler) proxyBlockedIDs(ctx context.Context) (map[string]bool, error) {
+	ids, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	id := store.ReviewAccountID()
+	if err != nil || id == "" || !ids[id] {
+		return ids, err
+	}
+	u, err := h.store.GetUserByID(ctx, id)
+	if err != nil || !store.HasReviewAccess(u) {
+		return ids, nil
+	}
+	q, err := h.store.GetAccountQuotaState(ctx, id)
+	if err == nil && reviewQuotaPause(u, q) {
+		ids = maps.Clone(ids)
+		delete(ids, id)
+	}
+	return ids, nil
 }

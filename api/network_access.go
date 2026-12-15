@@ -1026,7 +1026,7 @@ func (h *handler) networkAccessForUser(ctx context.Context, user *store.User) (n
 		access.Allowed = false
 		return access, nil
 	}
-	blocked, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	blocked, err := h.proxyBlockedIDs(ctx)
 	if err != nil {
 		return access, err
 	}
