@@ -316,3 +316,9 @@ Stripe 相关服务端能力现在由 `accounts.svc.plus` 承担，包括：
 > 2. 流水线文件名称或仓库名称是否发生了变更。
 > 
 > 如果确需修改流水线名称，必须由管理员在 `platform-ops-toolkit` 仓的 `docs/tasks/vault_service_repo_roles.sh` 中更新白名单，并重新对 Vault 服务端执行该脚本。
+
+### XConnect review access
+
+Set `XCONNECT_REVIEW_ACCOUNT_UUID_SHA256` on all Accounts replicas to the 64 lowercase hex digits of SHA-256 over the raw Accounts UUID string of `review@svc.plus` (no newline or normalization). Keep the UUID out of GitOps and logs. There is no plaintext fallback. Admins grant or revoke access by adding or removing `Review` through the existing user groups editor (preserve other groups). Only the active, verified, unarchived pinned account with that group qualifies. The public node ID and entry host must both be `us-xconnect-01.svc.plus`. The grant allows that public node without traffic limits and ignores only quota exhaustion. Operator pauses, billing suspension, blacklist and private node membership rules still apply. Existing billing history and stored group assignments are preserved. Removing `Review` denies managed tunnel access even with Beta, User, segment:whitelist:free or node email allowances. A missing pin or mismatched identity also fails closed for the reserved email or pinned ID. The node is fixed in code. Rotation requires the UUID pin and verified review email even when the group is absent.
+
+An administrator can manually POST `/api/auth/admin/users/{userId}/rotate-review-password` with an admin Bearer session over HTTPS before each review. The no-store response contains the new random password once. Transfer it to App Review Information securely. Rotation invalidates Accounts sessions, not previously exported VPN credentials. No scheduled rotation.

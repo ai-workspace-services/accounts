@@ -744,6 +744,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/admin/users/:userId/reactivate", h.activateUser)
 	authProtected.POST("/admin/users/:userId/deactivate", h.deactivateUser)
 	authProtected.DELETE("/admin/users/:userId", h.deleteUser)
+	authProtected.POST("/admin/users/:userId/rotate-review-password", h.rotateReviewPassword)
 	authProtected.POST("/admin/users/:userId/renew-uuid", h.renewProxyUUID)
 	authProtected.POST("/admin/tenants/bootstrap", h.bootstrapTenant)
 	authProtected.GET("/admin/blacklist", h.listBlacklist)

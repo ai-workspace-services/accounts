@@ -3,11 +3,15 @@ package api
 import (
 	"account/internal/store"
 	"context"
+	"maps"
 	"strings"
 	"time"
 )
 
 func (h *handler) proxyAccountBlocked(ctx context.Context, user *store.User) (bool, error) {
+	if store.ReviewAccessDisabled(user) {
+		return true, nil
+	}
 	// Reconcile calendar grants before inspecting blocked IDs. Otherwise an
 	// exhausted account can never reach the subsequent config/renewal checks.
 	if err := h.ensureFreeQuotaPeriod(ctx, user, time.Now().UTC()); err != nil {
@@ -17,6 +21,28 @@ func (h *handler) proxyAccountBlocked(ctx context.Context, user *store.User) (bo
 	if err != nil || blacklisted {
 		return blacklisted, err
 	}
-	blocked, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	blocked, err := h.proxyBlockedIDs(ctx)
 	return blocked[strings.TrimSpace(user.ID)], err
+}
+
+func reviewQuotaPause(u *store.User, q *store.AccountQuotaState) bool {
+	return store.HasReviewAccess(u) && q != nil && q.AccountUUID == u.ID && q.QuotaExhaustedPause && q.ProxyAccessState == "paused" && !q.OperatorPaused && q.SuspendState != "suspended" && !q.Arrears
+}
+
+func (h *handler) proxyBlockedIDs(ctx context.Context) (map[string]bool, error) {
+	ids, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	if err != nil || len(ids) == 0 {
+		return ids, err
+	}
+	u, err := h.store.GetUserByEmail(ctx, store.ReviewEmail)
+	if err != nil || !store.HasReviewAccess(u) || !ids[u.ID] {
+		return ids, nil
+	}
+	id := u.ID
+	q, err := h.store.GetAccountQuotaState(ctx, id)
+	if err == nil && reviewQuotaPause(u, q) {
+		ids = maps.Clone(ids)
+		delete(ids, id)
+	}
+	return ids, nil
 }

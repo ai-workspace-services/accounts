@@ -122,7 +122,7 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 	}
 
 	// Team authorization and node health are independent of user.UpdatedAt.
-	changed := sinceVersion < version || access.Configured || access.Mode == "dedicated"
+	changed := store.HasReviewAccess(user) || sinceVersion < version || access.Configured || access.Mode == "dedicated"
 	renderedJSON := ""
 	digest := ""
 	warnings := []string{}
@@ -130,6 +130,17 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		var err error
 		if access.Mode == "dedicated" {
 			renderedJSON, digest, warnings, err = renderDedicatedClientConfig(user, teamHosts[0], poolXHTTPPath(envOrDefault("XRAY_XHTTP_PATH", defaultXHTTPPath), resourceClass))
+		} else if store.HasReviewAccess(user) {
+			for _, pool := range selectedPools {
+				if pool.OpenToUsers && pool.Entry == reviewEntry {
+					renderedJSON, digest, warnings, err = renderNetworkXrayConfig(user, reviewEntry)
+					break
+				}
+			}
+			if err != nil || renderedJSON == "" {
+				respondError(c, 503, "review_node_unavailable", "review node unavailable")
+				return
+			}
 		} else {
 			renderedJSON, digest, warnings, err = h.renderUserXrayConfig(user)
 		}
