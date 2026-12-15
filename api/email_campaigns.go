@@ -93,16 +93,20 @@ func (h *handler) updateEmailCampaign(c *gin.Context) {
 	c.JSON(200, row)
 }
 
-// Audience classification reads persisted team membership and billing facts.
+// Audience classification reads custom whitelist attributes and billing facts.
 // A temporary unlimited override does not turn a Free user into a subscriber.
 func (h *handler) emailAudienceMatches(ctx context.Context, u *store.User, audience string, now time.Time) (bool, error) {
-	if u == nil || !u.Active || !u.EmailVerified || !strings.EqualFold(u.Role, store.RoleUser) || h.isReadOnlyAccount(u) {
+	if u == nil || !u.Active || !u.EmailVerified || !strings.EqualFold(u.Role, store.RoleUser) || h.isReadOnlyAccount(u) || store.IsReviewTarget(u) {
 		return false, nil
 	}
 	if audience == "all" {
 		return true, nil
 	}
+	custom := isCustomDedicatedUser(u, "")
 	if audience == "team" {
+		return custom, nil
+	}
+	if custom {
 		return false, nil
 	}
 	subscribed := subscriptionValidityActive(u, now)

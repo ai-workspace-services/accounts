@@ -437,21 +437,8 @@ func TestOnboardingWindowAndBatchBackfillIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	teams := e.st.(store.NetworkTeamStore)
-	if err := teams.PutNetworkTeam(ctx, store.NetworkTeam{
-		ID: "team-30h", Name: "Team 30h", MemberLimit: 5, Active: true,
-		ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(24 * time.Hour),
-	}, &store.AuditLog{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := teams.PutNetworkMembership(ctx, store.NetworkMembership{
-		UserID: teamUser.ID, DedicatedOnly: true,
-	}, &store.AuditLog{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := teams.PutNetworkMembership(ctx, store.NetworkMembership{
-		UserID: teamUser.ID, TeamID: "team-30h", DedicatedOnly: true,
-	}, &store.AuditLog{}); err != nil {
+	teamUser.Groups = normalizeGroups(append(teamUser.Groups, "segment:custom"))
+	if err := e.st.UpdateUser(ctx, teamUser); err != nil {
 		t.Fatal(err)
 	}
 
