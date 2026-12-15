@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 const ReviewEmail = "review@svc.plus"
@@ -18,11 +19,41 @@ func IsReviewTarget(u *User) bool {
 }
 
 func ReviewAccessDisabled(u *User) bool {
-	return IsReviewTarget(u) && !HasReviewAccess(u)
+	return ReviewAccessDisabledAt(u, time.Now().UTC())
+}
+
+func ReviewAccessDisabledAt(u *User, now time.Time) bool {
+	return IsReviewTarget(u) && !HasReviewAccessAt(u, now)
+}
+
+// ReviewAccessWindowActive checks optional admin-configured start/end UTC dates.
+// When neither bound is set, access stays active as long as the Review group
+// is present; when set, access is active only within [ValidFrom, ValidUntil]
+// (inclusive of the end date UTC).
+func ReviewAccessWindowActive(u *User, now time.Time) bool {
+	if u == nil {
+		return false
+	}
+	now = now.UTC()
+	if u.SubscriptionValidFrom != nil && now.Before(u.SubscriptionValidFrom.UTC()) {
+		return false
+	}
+	if u.SubscriptionValidUntil != nil {
+		end := u.SubscriptionValidUntil.UTC()
+		expiresAt := time.Date(end.Year(), end.Month(), end.Day()+1, 0, 0, 0, 0, time.UTC)
+		if !now.Before(expiresAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func HasReviewAccess(u *User) bool {
-	return IsReviewIdentity(u) && slices.Contains(u.Groups, ReviewGroup)
+	return HasReviewAccessAt(u, time.Now().UTC())
+}
+
+func HasReviewAccessAt(u *User, now time.Time) bool {
+	return IsReviewIdentity(u) && slices.Contains(u.Groups, ReviewGroup) && ReviewAccessWindowActive(u, now)
 }
 
 // Password rotation remains available after the network grant is revoked.

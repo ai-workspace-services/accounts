@@ -19,17 +19,121 @@ func TestReviewAccess(t *testing.T) {
 		t.Fatal("missing group")
 	}
 	u.Groups = append(u.Groups, store.ReviewGroup)
-	q := &store.AccountQuotaState{AccountUUID: u.ID, ProxyAccessState: "paused", QuotaExhaustedPause: true}
+	q := &store.AccountQuotaState{
+		AccountUUID:         u.ID,
+		ProxyAccessState:    "paused",
+		QuotaExhaustedPause: true,
+		OperatorPaused:      true,
+		SuspendState:        "suspended",
+		Arrears:             true,
+	}
 	if !reviewQuotaPause(u, q) || store.IsMonthlyQuotaLimitMember(u) || effectiveAgentResourceClass(networkAccess{}, u, "free") != agentResourcePro {
 		t.Fatal("review grant missing")
 	}
-	q.OperatorPaused = true
-	if reviewQuotaPause(u, q) {
-		t.Fatal("operator pause bypassed")
+	profile := &store.AccountBillingProfile{AccountUUID: u.ID, PackageName: "paused"}
+	state, reason := networkAccessPresentation(u, profile, q)
+	if state != "active" || reason != "" {
+		t.Fatalf("expected active review access despite arrears/paused state, got (%q, %q)", state, reason)
 	}
 	u.ID = "replacement"
 	if store.HasReviewAccess(u) || !store.IsMonthlyQuotaLimitMember(u) {
 		t.Fatal("grant transferred")
+	}
+}
+
+func TestReviewTimeWindowAndWhitelistBypass(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	from := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	expiredAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	u := &store.User{
+		ID:                     "review",
+		Name:                   "review",
+		Active:                 true,
+		EmailVerified:          true,
+		Email:                  store.ReviewEmail,
+		ProxyUUID:              "11111111-1111-4111-8111-111111111111",
+		ProxyUUIDExpiresAt:     &expiredAt,
+		Groups:                 []string{store.ReviewGroup, store.WhitelistFreeQuotaGroup},
+		SubscriptionValidFrom:  &from,
+		SubscriptionValidUntil: &until,
+	}
+	setReviewPin(t, u.ID)
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{
+		AccountUUID:         u.ID,
+		ProxyAccessState:    "paused",
+		QuotaExhaustedPause: true,
+		OperatorPaused:      true,
+		SuspendState:        "suspended",
+		Arrears:             true,
+		ArrearsSince:        &expiredAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToBlacklist(ctx, store.ReviewEmail); err != nil {
+		t.Fatal(err)
+	}
+
+	if store.HasReviewAccessAt(u, from.Add(-time.Second)) {
+		t.Fatal("window opened before validFrom")
+	}
+	if !store.HasReviewAccessAt(u, from) || !store.HasReviewAccessAt(u, until.Add(23*time.Hour+59*time.Minute)) {
+		t.Fatal("window should stay active throughout [validFrom, validUntil] inclusive")
+	}
+	if store.HasReviewAccessAt(u, until.Add(24*time.Hour)) {
+		t.Fatal("window stayed open after validUntil")
+	}
+
+	// Open window for current UTC time and verify no arrears/suspension/blacklist/downgrade blocks access.
+	past := time.Now().UTC().Add(-24 * time.Hour)
+	future := time.Now().UTC().Add(24 * time.Hour)
+	u.SubscriptionValidFrom = &past
+	u.SubscriptionValidUntil = &future
+	if err := st.UpdateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	h := handler{store: st}
+	if blocked, err := h.proxyAccountBlocked(ctx, u); err != nil || blocked {
+		t.Fatalf("active review user blocked=%v err=%v", blocked, err)
+	}
+	if ids, err := h.proxyBlockedIDs(ctx); err != nil || ids[u.ID] {
+		t.Fatalf("active review user remained in blocked IDs: %v err=%v", ids, err)
+	}
+	if err := h.reconcileSubscriptionAccessAt(ctx, u, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	afterReconcile, err := st.GetUserByID(ctx, u.ID)
+	if err != nil || !store.HasReviewAccess(afterReconcile) {
+		t.Fatalf("reconcile removed active review access: err=%v groups=%v", err, afterReconcile.Groups)
+	}
+	clients, _, _, err := h.authorizedAgentClientsWithPolicy(ctx, []string{"resource:pro"}, reviewEntry)
+	if err != nil || len(clients) != 1 {
+		t.Fatalf("expected review client in US node allowlist, got %d err=%v", len(clients), err)
+	}
+
+	// Closing the time window immediately pauses review access and removes node allowlist entry.
+	closedUntil := time.Now().UTC().Add(-48 * time.Hour)
+	u.SubscriptionValidUntil = &closedUntil
+	if err := st.UpdateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if !store.ReviewAccessDisabled(u) {
+		t.Fatal("expired window should disable review access")
+	}
+	if blocked, err := h.proxyAccountBlocked(ctx, u); err != nil || !blocked {
+		t.Fatalf("expired window should block sync: blocked=%v err=%v", blocked, err)
+	}
+	state, reason := networkAccessPresentation(u, nil, nil)
+	if state != "paused" || reason != "review_disabled" {
+		t.Fatalf("expected (paused, review_disabled), got (%q, %q)", state, reason)
+	}
+	clients, _, _, err = h.authorizedAgentClientsWithPolicy(ctx, []string{"resource:pro"}, reviewEntry)
+	if err != nil || len(clients) != 0 {
+		t.Fatalf("expected 0 clients after closing review window, got %d err=%v", len(clients), err)
 	}
 }
 

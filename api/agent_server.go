@@ -187,8 +187,9 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		if !u.Active {
 			continue
 		}
-		// Every class, including demo accounts, honors the operator/billing blacklist.
-		if blocked[strings.TrimSpace(u.ID)] || blockedEmails[strings.ToLower(strings.TrimSpace(u.Email))] {
+		// Every class, including demo accounts, honors the operator/billing blacklist,
+		// except the protected review account while its Review window is active.
+		if !store.HasReviewAccess(&u) && (blocked[strings.TrimSpace(u.ID)] || blockedEmails[strings.ToLower(strings.TrimSpace(u.Email))]) {
 			continue
 		}
 
