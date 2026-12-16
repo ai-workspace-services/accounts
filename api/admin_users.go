@@ -179,6 +179,7 @@ func (h *handler) pauseUser(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to pause proxy access")
 		return
 	}
+	h.invalidateAgentUsersCache()
 
 	c.JSON(http.StatusOK, gin.H{"message": "vless access paused"})
 }
@@ -213,6 +214,7 @@ func (h *handler) resumeUser(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to resume proxy access")
 		return
 	}
+	h.invalidateAgentUsersCache()
 
 	c.JSON(http.StatusOK, gin.H{"message": "vless access resumed"})
 }

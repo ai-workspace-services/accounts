@@ -651,6 +651,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/subscriptions", h.upsertSubscription)
 	authProtected.POST("/subscriptions/cancel", h.cancelSubscription)
 	authProtected.POST("/subscriptions/resume", h.resumeSubscription)
+	authProtected.POST("/subscriptions/refresh", h.refreshSubscriptionState)
 	authProtected.POST("/subscriptions/refund", h.refundSubscription)
 	authProtected.GET("/subscriptions/refund", h.subscriptionRefundStatus)
 	authProtected.POST("/stripe/checkout", h.stripeCheckout)
@@ -672,8 +673,6 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/admin/referrals/settlements/:settlementId/reconcile-paid", h.adminReconcileReferralSettlement)
 	authProtected.POST("/admin/referrals/settlements/:settlementId/reject", h.adminRejectReferralSettlement)
 	authProtected.POST("/admin/referrals/rewards/:rewardId/reverse", h.adminReverseReferralReward)
-
-	authProtected.POST("/config/sync", h.syncConfig)
 
 	authProtected.GET("/admin/settings", h.getAdminSettings)
 	authProtected.POST("/admin/settings", h.updateAdminSettings)
@@ -3305,6 +3304,7 @@ func (h *handler) upsertSubscription(c *gin.Context) {
 		return
 	}
 
+	h.invalidateAgentUsersCache()
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
 }
 
@@ -3374,6 +3374,7 @@ func (h *handler) cancelSubscription(c *gin.Context) {
 		}
 	}
 
+	h.invalidateAgentUsersCache()
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
 }
 
@@ -3446,6 +3447,7 @@ func (h *handler) resumeSubscription(c *gin.Context) {
 		return
 	}
 
+	h.invalidateAgentUsersCache()
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
 }
 

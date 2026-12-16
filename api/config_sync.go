@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,11 +29,6 @@ type syncConfigAckRequest struct {
 }
 
 func (h *handler) syncConfigSnapshot(c *gin.Context) {
-	h.respondSyncConfigSnapshot(c)
-}
-
-func (h *handler) syncConfig(c *gin.Context) {
-	// Backward-compatible endpoint: old clients call POST /api/auth/config/sync.
 	h.respondSyncConfigSnapshot(c)
 }
 
@@ -107,11 +103,7 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		sinceVersion = v
 	}
 
-	version := deriveSyncVersion(user)
-	updatedAt := time.Now().UTC()
-	if !user.UpdatedAt.IsZero() {
-		updatedAt = user.UpdatedAt.UTC()
-	}
+	version, updatedAt := h.effectiveSyncVersionAndTime(c.Request.Context(), user)
 
 	changed := store.HasReviewAccess(user) || sinceVersion < version || access.Configured
 	renderedJSON := ""
@@ -260,6 +252,7 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		}
 	}
 
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"network_access": access,
 		"schema_version": 1,
@@ -328,6 +321,35 @@ func deriveSyncVersion(user *store.User) int64 {
 		return user.CreatedAt.UTC().Unix()
 	}
 	return time.Now().UTC().Unix()
+}
+
+func (h *handler) effectiveSyncVersionAndTime(ctx context.Context, user *store.User) (int64, time.Time) {
+	version := deriveSyncVersion(user)
+	updatedAt := time.Now().UTC()
+	if user != nil && !user.UpdatedAt.IsZero() {
+		updatedAt = user.UpdatedAt.UTC()
+	}
+	if user == nil || h.store == nil || strings.TrimSpace(user.ID) == "" {
+		return version, updatedAt
+	}
+	if quota, err := h.store.GetAccountQuotaState(ctx, user.ID); err == nil && quota != nil && !quota.UpdatedAt.IsZero() {
+		if ts := quota.UpdatedAt.UTC().Unix(); ts > version {
+			version = ts
+			updatedAt = quota.UpdatedAt.UTC()
+		}
+	}
+	if profile, err := h.store.GetAccountBillingProfile(ctx, user.ID); err == nil && profile != nil && !profile.UpdatedAt.IsZero() {
+		if ts := profile.UpdatedAt.UTC().Unix(); ts > version || (ts == version && profile.UpdatedAt.UTC().After(updatedAt)) {
+			version = ts
+			updatedAt = profile.UpdatedAt.UTC()
+		}
+	}
+	return version, updatedAt
+}
+
+func (h *handler) effectiveSyncVersion(ctx context.Context, user *store.User) int64 {
+	version, _ := h.effectiveSyncVersionAndTime(ctx, user)
+	return version
 }
 
 func (h *handler) renderUserXrayConfig(user *store.User) (string, string, []string, error) {

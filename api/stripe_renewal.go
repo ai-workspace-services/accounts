@@ -228,6 +228,7 @@ func (h *handler) stripeRenewalApply(c *gin.Context) {
 		respondError(c, 503, "renewal_reconciliation_required", "Schedule confirmed; local receipt needs reconciliation")
 		return
 	}
+	h.invalidateAgentUsersCache()
 	c.Data(200, "application/json", receipt)
 }
 
