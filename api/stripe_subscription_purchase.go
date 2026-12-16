@@ -31,14 +31,14 @@ type subscriptionQuote struct {
 	ReplaceSubscriptionID string `json:"replaceSubscriptionId,omitempty"`
 	ReplaceStripeProfile  string `json:"replaceStripeProfile,omitempty"`
 	ProrationDate         int64  `json:"prorationDate"`
-	ExpiresAt       int64  `json:"expiresAt"`
-	AmountDue       int64  `json:"amountDue"`
-	Currency        string `json:"currency"`
-	RenewalAmount   int64  `json:"renewalAmount"`
-	RenewalAt       int64  `json:"renewalAt"`
-	RenewalInterval string `json:"renewalInterval,omitempty"`
-	PeriodStart     int64  `json:"periodStart,omitempty"`
-	StateVersion    int64  `json:"stateVersion"`
+	ExpiresAt             int64  `json:"expiresAt"`
+	AmountDue             int64  `json:"amountDue"`
+	Currency              string `json:"currency"`
+	RenewalAmount         int64  `json:"renewalAmount"`
+	RenewalAt             int64  `json:"renewalAt"`
+	RenewalInterval       string `json:"renewalInterval,omitempty"`
+	PeriodStart           int64  `json:"periodStart,omitempty"`
+	StateVersion          int64  `json:"stateVersion"`
 }
 
 // Retain the exact submitted inputs for an explicitly requested idempotent
@@ -707,6 +707,7 @@ func (h *handler) reconcileSubscriptionPurchase(ctx context.Context, userID stri
 		if err = h.store.UpdateSubscriptionPurchase(ctx, op.ID, op.ProviderOperationID, receipt, true); err != nil {
 			return op, err
 		}
+		h.invalidateAgentUsersCache()
 		return nil, nil
 	}
 	return op, nil

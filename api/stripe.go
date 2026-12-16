@@ -1565,6 +1565,7 @@ func (h *handler) handleStripeEventWithClient(ctx context.Context, client *strip
 			Type: "invoice_paid", UserID: userID,
 			PlanID: plan.PlanID, PriceID: subscriptionPriceID(sub), ExternalID: sub.ID,
 		})
+		h.invalidateAgentUsersCache()
 		return nil
 	default:
 		return nil
@@ -2192,6 +2193,7 @@ func (h *handler) syncSubscriptionEntitlementsWithClient(ctx context.Context, cl
 		Type: eventType, UserID: userID,
 		PlanID: plan.PlanID, PriceID: subscriptionPriceID(source), ExternalID: source.ID,
 	})
+	h.invalidateAgentUsersCache()
 	return nil
 }
 

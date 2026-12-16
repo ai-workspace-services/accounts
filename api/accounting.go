@@ -285,6 +285,7 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		}
 	}
 
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"accountUuid":            user.ID,
 		"totalBytes":             totalBytes,

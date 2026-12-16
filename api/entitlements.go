@@ -89,7 +89,11 @@ func (h *handler) applyPlanEntitlements(ctx context.Context, userID string, plan
 	if existing, err := h.store.GetAccountBillingProfile(ctx, userID); err == nil && existing != nil {
 		profile.BasePricePerByte = existing.BasePricePerByte
 	}
-	return h.store.UpsertAccountBillingProfile(ctx, profile)
+	if err := h.store.UpsertAccountBillingProfile(ctx, profile); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 // provisionOnboardingEntitlement initializes new accounts created via email or OAuth:
@@ -188,10 +192,6 @@ func (h *handler) provisionOnboardingEntitlement(ctx context.Context, userID str
 	return h.store.UpsertAccountQuotaState(ctx, state)
 }
 
-func (h *handler) provisionFreeEntitlement(ctx context.Context, userID string) error {
-	return h.provisionOnboardingEntitlement(ctx, userID)
-}
-
 func (h *handler) resolveWhitelistFreePlan(ctx context.Context) *store.BillingPlan {
 	if plan, err := h.store.GetBillingPlan(ctx, store.BillingPlanWhitelistFree); err == nil && plan != nil {
 		copyPlan := *plan
@@ -243,7 +243,11 @@ func (h *handler) resetQuotaForPlan(ctx context.Context, userID string, plan *st
 	state.PeriodStart = &start
 	state.PeriodEnd = &end
 	state.EffectiveAt = now
-	return h.store.UpsertAccountQuotaState(ctx, state)
+	if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 // resetQuotaForPlanOnce avoids granting the same billing period twice when
@@ -260,19 +264,19 @@ func (h *handler) resetQuotaForPlanOnce(ctx context.Context, userID string, plan
 		state.SuspendState = "active"
 		state.ProxyAccessState = "active"
 		state.EffectiveAt = time.Now().UTC()
-		return h.store.UpsertAccountQuotaState(ctx, state)
+		if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
+			return err
+		}
+		h.invalidateAgentUsersCache()
+		return nil
 	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
 		return err
 	}
 	return h.resetQuotaForPlan(ctx, userID, plan, start, end)
 }
 
-// applyPlanUpgradeQuota grants only the increase in the plan's monthly
+// applyPlanUpgradeDualQuota grants only the increase in the plan's monthly
 // allowance, preserving usage already consumed in the current period.
-func (h *handler) applyPlanUpgradeQuota(ctx context.Context, userID string, previousIncluded, upgradedIncluded int64, start, end time.Time) error {
-	return h.store.UpgradeSubscriptionQuota(ctx, userID, previousIncluded, upgradedIncluded, start, end)
-}
-
 func (h *handler) applyPlanUpgradeDualQuota(ctx context.Context, userID string, previousIncluded, upgradedIncluded, previousHighSpeed, upgradedHighSpeed int64, start, end time.Time) error {
 	return h.store.UpgradeSubscriptionDualQuota(ctx, userID, previousIncluded, upgradedIncluded, previousHighSpeed, upgradedHighSpeed, start, end)
 }
@@ -329,7 +333,11 @@ func (h *handler) restoreQuotaGroupForPlan(ctx context.Context, userID string, p
 		groups = append(groups, store.MonthlyPlusQuotaLimitGroup)
 	}
 	user.Groups = normalizeGroups(groups)
-	return h.store.UpdateUser(ctx, user)
+	if err := h.store.UpdateUser(ctx, user); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 // naturalMonthPeriod is the period fallback for grants with no Stripe

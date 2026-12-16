@@ -251,6 +251,12 @@ func (h *handler) authorizedAgentClientsForIdentity(ctx context.Context, identit
 	return clients, revision, err
 }
 
+func (h *handler) invalidateAgentUsersCache() {
+	h.agentUsersCacheMu.Lock()
+	clear(h.agentUsersCache)
+	h.agentUsersCacheMu.Unlock()
+}
+
 func (h *handler) authorizedAgentClientsForIdentityWithPolicy(ctx context.Context, identity agentserver.Identity, rawAllowedEmails string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
 	// Recheck review membership on each US node pull, including across replicas.
 	if h.agentUsersCacheTTL > 0 && reviewNodeKey(identity.NodeID, identity.ID) != reviewEntry {
