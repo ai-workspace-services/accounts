@@ -3681,6 +3681,12 @@ func (h *handler) listUsers(c *gin.Context) {
 			recordsByID[record.UserID] = record
 		}
 	}
+	plansByID := map[string]store.BillingPlan{}
+	if plans, err := h.store.ListBillingPlans(c.Request.Context(), true); err == nil {
+		for _, plan := range plans {
+			plansByID[plan.PlanID] = plan
+		}
+	}
 	for _, u := range users {
 		if err := h.archiveInactiveFreeUser(c.Request.Context(), &u); err != nil {
 			respondError(c, http.StatusInternalServerError, "user_archive_failed", "failed to archive inactive user")
@@ -3701,13 +3707,85 @@ func (h *handler) listUsers(c *gin.Context) {
 			payload["proxyAccessState"] = "paused"
 		}
 		payload["temporaryUnlimited"] = store.HasSubscriptionUnlimitedOverride(&u, time.Now())
-		if record, exists := recordsByID[u.ID]; exists {
+		record, hasRecord := recordsByID[u.ID]
+		if hasRecord {
 			payload["subscriptionRecord"] = record
+		}
+		subActive, subKind := h.resolveUserSubscriptionSummary(c.Request.Context(), &u, &record, hasRecord, plansByID)
+		payload["subscriptionActive"] = subActive
+		if subKind != "" {
+			payload["subscriptionKind"] = subKind
 		}
 		sanitized = append(sanitized, payload)
 	}
 
 	c.JSON(http.StatusOK, sanitized)
+}
+
+func normalizeSubscriptionKind(raw string) string {
+	val := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.Contains(val, "year") || strings.Contains(val, "annual"):
+		return "year"
+	case strings.Contains(val, "month"):
+		return "month"
+	case strings.Contains(val, "payg") || strings.Contains(val, "pay_as_you_go") || strings.Contains(val, "topup") || strings.Contains(val, "top_up"):
+		return "payg"
+	default:
+		return ""
+	}
+}
+
+func inferSubscriptionKind(sub store.Subscription, plansByID map[string]store.BillingPlan) string {
+	for _, key := range []string{"subscriptionType", "billingCycle", "interval"} {
+		if raw, ok := sub.Meta[key].(string); ok {
+			if kind := normalizeSubscriptionKind(raw); kind != "" {
+				return kind
+			}
+		}
+	}
+	if plan, ok := plansByID[sub.PlanID]; ok {
+		if kind := normalizeSubscriptionKind(plan.PriceUnit); kind != "" {
+			return kind
+		}
+	}
+	if kind := normalizeSubscriptionKind(sub.PlanID); kind != "" {
+		return kind
+	}
+	return normalizeSubscriptionKind(sub.Kind)
+}
+
+// resolveUserSubscriptionSummary mirrors metricsAdapter.FetchSubscriptionStates
+// so /api/auth/admin/users matches /api/auth/admin/users/metrics overview counts.
+func (h *handler) resolveUserSubscriptionSummary(
+	ctx context.Context,
+	user *store.User,
+	record *store.SubscriptionRecord,
+	hasRecord bool,
+	plansByID map[string]store.BillingPlan,
+) (bool, string) {
+	if user == nil {
+		return false, ""
+	}
+	if subs, err := h.store.ListSubscriptionsByUser(ctx, user.ID); err == nil {
+		for _, sub := range subs {
+			if strings.EqualFold(strings.TrimSpace(sub.Status), "active") {
+				return true, inferSubscriptionKind(sub, plansByID)
+			}
+		}
+	}
+	if !hasRecord || record == nil {
+		return false, ""
+	}
+	status := strings.ToLower(strings.TrimSpace(record.PaymentStatus))
+	paid := status == "paid" || status == "已付费" || status == "已支付"
+	now := time.Now().UTC()
+	starts := record.ValidFrom == nil || !now.Before(*record.ValidFrom)
+	ends := record.ValidUntil == nil || now.Before(record.ValidUntil.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1))
+	if paid && starts && ends && store.MonthlyQuotaGroup(user) == store.MonthlyPlusQuotaLimitGroup {
+		return true, normalizeSubscriptionKind(record.SubscriptionType)
+	}
+	return false, ""
 }
 
 func (h *handler) updateUserRole(c *gin.Context) {

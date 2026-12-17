@@ -409,3 +409,98 @@ func TestAdminProxyChangeValidatesReasonAndRecordsAudit(t *testing.T) {
 		t.Fatalf("unexpected audit: %+v, %v", entries, err)
 	}
 }
+
+func TestListUsersIncludesSubscriptionSummary(t *testing.T) {
+	h := newActiveHarness(t)
+	ctx := context.Background()
+
+	// Create a Stripe/table active subscription for target user.
+	if err := h.store.UpsertSubscription(ctx, &store.Subscription{
+		ID:         "sub-list-active-year",
+		UserID:     h.target.ID,
+		Provider:   "stripe",
+		Kind:       "subscription",
+		PlanID:     "PLUS-YEARLY",
+		ExternalID: "sub_ext_year",
+		Status:     "active",
+	}); err != nil {
+		t.Fatalf("UpsertSubscription: %v", err)
+	}
+
+	// Create a second user with a paid PLUS subscriptionRecord (no subscriptions row).
+	recordUser := &store.User{
+		ID:            "record-plus-user",
+		Name:          "record-plus-user",
+		Email:         "record-plus@example.com",
+		EmailVerified: true,
+		Active:        true,
+		Role:          store.RoleUser,
+		Groups:        []string{store.MonthlyPlusQuotaLimitGroup},
+	}
+	if err := h.store.CreateUser(ctx, recordUser); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	changes := []store.AdminPlanGroupChange{{
+		UserID:             recordUser.ID,
+		PlanID:             store.BillingPlanPlus,
+		ExpectedGroups:     recordUser.Groups,
+		Groups:             []string{store.MonthlyPlusQuotaLimitGroup},
+		IncludedQuotaBytes: 20 << 30,
+		SetEntitlement:     true,
+		SubscriptionRecord: &store.SubscriptionRecord{
+			UserID:           recordUser.ID,
+			PlanCode:         "PLUS",
+			SubscriptionType: "month",
+			PaymentStatus:    "paid",
+		},
+	}}
+	if _, err := h.store.CreateAdminPlanGroupPreview(ctx, store.AdminPlanGroupPreview{
+		RequestID: "req-list-users-record",
+		TokenHash: "tok-list-users-record",
+		ActorUUID: h.root.ID,
+		Reason:    "test list users subscription summary",
+		ExpiresAt: time.Now().Add(time.Hour),
+		Changes:   changes,
+	}); err != nil {
+		t.Fatalf("CreateAdminPlanGroupPreview: %v", err)
+	}
+	if _, _, err := h.store.ApplyAdminPlanGroupBatch(ctx, store.AdminPlanGroupBatch{
+		RequestID:        "req-list-users-record",
+		PreviewTokenHash: "tok-list-users-record",
+		ActorUUID:        h.root.ID,
+		Reason:           "test list users subscription summary",
+		ExpectedUserIDs:  []string{recordUser.ID},
+		Changes:          changes,
+	}); err != nil {
+		t.Fatalf("ApplyAdminPlanGroupBatch: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/users", nil)
+	req.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list users failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var items []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("decode list users: %v", err)
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range items {
+		if id, ok := item["id"].(string); ok {
+			byID[id] = item
+		}
+	}
+
+	if got := byID[h.target.ID]; got["subscriptionActive"] != true || got["subscriptionKind"] != "year" {
+		t.Fatalf("expected target subscriptionActive=true kind=year, got %+v", got)
+	}
+	if got := byID[recordUser.ID]; got["subscriptionActive"] != true || got["subscriptionKind"] != "month" {
+		t.Fatalf("expected recordUser subscriptionActive=true kind=month, got %+v", got)
+	}
+	if got := byID[h.root.ID]; got["subscriptionActive"] != false {
+		t.Fatalf("expected root subscriptionActive=false, got %+v", got)
+	}
+}
